@@ -1,0 +1,25 @@
+# Velora Web — systemd 守护服务模板（Node.js 20+ 单进程）
+# 使用方式：
+#   1. 按实际环境修改 User、WorkingDirectory、EnvironmentFile 与 ExecStart（可用 `which node` 确认 node 路径）
+#   2. 复制到 /etc/systemd/system/velora-web.service
+#   3. 执行 `sudo systemctl daemon-reload && sudo systemctl enable --now velora-web`
+
+[Unit]
+Description=Velora Web Server (iPhone Safari / PWA)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=velora
+WorkingDirectory=/opt/velora-web/server
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/velora-web/server/.env
+ExecStart=/usr/bin/node /opt/velora-web/server/dist/index.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

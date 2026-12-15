@@ -1,0 +1,18 @@
+# Velora Web — Caddy 反向代理配置模板（自动申请与续期 HTTPS 证书）
+# 使用方式：
+#   1. 将下方域名替换为你的公网域名（需先将 DNS A/AAAA 记录指向本机公网 IP，且放行 80/443 端口）
+#   2. 复制到 /etc/caddy/Caddyfile（或以站点块并入现有 Caddyfile）
+#   3. 执行 `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy`
+
+velora.example.com {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		# 保留 origin 级 Referer 以便百度 BMapGL 浏览器端 AK 白名单校验通过
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
+	# 同域转发至本机 Node.js 进程（静态资源 + /api/* + /ws/horizon 自动支持 WebSocket 升级）
+	reverse_proxy 127.0.0.1:3000
+}

@@ -1,0 +1,140 @@
+# IMPLEMENTATION_STATUS.md — Velora Web 里程碑计划与实施记录
+
+> 基线：**v0.2.0 / M4 收尾基线（2026-12-15）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
+> 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
+
+---
+
+## 1. 状态口径（与 Android 端一致）
+
+`尚未开始` / `正在处理` / `代码已修改，等待验证` / `已真机模拟确认（实车未验证）` / `已实车验证` / `等待产品决策` / `暂缓处理`
+
+---
+
+## 2. 里程碑路线（M0–M4）
+
+| 里程碑 | 目标范围 | 验收门槛 | 状态 |
+|---|---|---|---|
+| **M0** | 建立 `docs/` 长期知识库（原 `web/docs/`），沉淀全部既有调研、决策、边界与架构 | 文档齐备、零密钥/零个人路径、用户确认 | ✅ **已完成** |
+| **M1** | 搭建 `server/` 同域薄代理 + `client/` 骨架 + 1:1 移植全部 Android 核心纯逻辑（含零百状态机）与 Vitest 全量单测 | `npm test` 全部绿；`server/` 本地代理冒烟通过；不改动任何 Android 目录 | ✅ **代码与单测完成（真机/实车【未验证】）** |
+| **M2** | 实现极简巡航主界面（160 km/h 物理弹簧 `SpeedGauge`、动态 `LimitSign`、电子眼/区间/红绿灯胶囊、全屏 `SevereEdgeGlow`）+ Safari 定位/Wake Lock + 隐藏 7 连点巡航 10 段模拟模式 | 桌面与 iPhone Safari 模拟验收 UI/动效/红光/深浅色通过 | ✅ **代码/单测与桌面模拟完成（iPhone 真机与实车【未验证】）** |
+| **M3** | 实现零百加速页（自动待命、60 刻度表盘、5 音色离线 WAV 语音默认冰糖、历史展开与单删二次确认、可选加速度计辅助、零百模拟面板）+ 极简设置页 + PWA 封装（manifest / SW / 安全区） | Vitest 绿；iPhone 主屏幕 PWA 离线试听与模拟剧本通过 | ✅ **代码/单测与桌面模拟完成（iPhone 真机与实车【未验证】）** |
+| **M4** | 补齐 `deploy/` 轻量部署模板（仅 Caddy + Node.js systemd），完成零密钥/目录隔离核验、公网 HTTPS 上线、高德 2.0 地图与切页动效打磨、手机真机初验及独立仓 `Velora-Web/` `v0.2.0` 收口 | 公网 HTTPS 可访问、61 项单测与零密钥核验通过、手机真机验证完成；iPhone Safari 与实车项按实标注 | ✅ **公网部署、Android Chrome 实测与独立仓收口（iPhone Safari 与实车【未验证】）** |
+
+---
+
+## 3. 实施记录
+
+### 3.1 M0 — Web 端可行性评估、HTTP 巡航实测与知识库建档（2026-12-10 ~ 2026-12-11）
+
+- **背景**：因 iOS 原生开发需 Apple 开发者账号，决定先基于公网 HTTPS 部署做 iPhone Safari / PWA 版 Velora；同时先行修正并发布了 Android v3.1.1（确立「提示与警示彻底划清」、巡航全屏红光闪烁、移除超速提示音），随后在写 `web/` 代码前先行建立对标 `project-docs/` 的长期文档体系。
+- **实际产出**：
+  1. 完成 iPhone Safari / PWA 功能可行性评估并确认第一版选 **方案 A**（巡航仪表 + 零百加速与离线语音 + 设置 + 隐藏模拟模式；舍弃内置导航、第一版不做地图、无超速提示音）。
+  2. 经用户同意，使用本机 `horizon.ak` 对 `https://api.map.baidu.com/api_cruise/v1/detection` 发起 **2 次**合成轨迹请求，核实 `status=0`、真实下发 `camera_list`（19 / 13 条）且确认无道路限速字段与 `lane_info=0`。
+  3. 在 `<工作区>/web/docs/` 下建立 8 份长期知识文档（`README.md`、`HANDOFF.md`、`PRODUCT_REQUIREMENTS.md`、`DECISIONS_AND_BOUNDARIES.md`、`ARCHITECTURE.md`、`IMPLEMENTATION_STATUS.md`、`BUG_TRACKER.md`、`OPEN_QUESTIONS.md`），未改动任何 Android 目录，未编写 `web/` 源码。
+- **验证状态**：
+  - **【接口实测】**：HTTP 巡航 `api_cruise/v1/detection` 2 次请求 `status=0` 返回真实 `camera_list`（注：2 次均为城市普通道路 `type=2/3/10`，未直接目击 `type=1/5/9` 携带 `speed_limit` 样本）。
+  - **【设计定稿】**：方案 A 需求、技术栈与架构已成文，等待用户确认后启动 M1。
+  - **【未验证】**：全部 Web 端运行表现与实车道路表现均尚未开始 / 未验证。
+
+### 3.2 M1 — 同域薄代理 + 前端骨架 + 核心纯逻辑 1:1 移植与 Vitest 单测（2026-12-11）
+
+- **背景**：M0 方案获批后，按里程碑 M1 启动 Web 端底座搭建与 Android v3.1.1 核心纯逻辑移植，所有改动严格收敛在 `web/` 内，不触碰任何 Android 目录与构建配置。
+- **实际改动**：
+  1. `web/.gitignore`：独立忽略 `node_modules/`、`dist/`、`.env`、`coverage/` 等，不改动仓库根 `.gitignore`。
+  2. `web/server/`：搭建 Node.js + TypeScript 同域薄代理（`src/server.ts`、`src/index.ts`、`.env.example`），实现静态资源托管（含路径穿越防护与 SPA 回退）、`GET /api/health`（脱敏布尔值）、`GET /api/cruise/detection|refresh`、预留 `POST /api/lamp/static`、`GET /api/lamp/dynamic` 与 `WS /ws/horizon` 代理，支持 `BAIDU_SERVER_AK` 与请求头 `X-Velora-Server-Ak` 覆写及错误脱敏；配套 `test/server.test.ts`（8 项单测）。
+  3. `web/client/`：初始化 Vite + React + TypeScript + Vitest 骨架，并在 `src/domain/` 1:1 移植 Android v3.1.1 全部零浏览器依赖纯逻辑模块（`models`、`coordUtil`、`locationQuality`、`speedFilter`、`distanceFormat`、`serviceFailurePolicy`、`overspeedDetector`、`intervalEngine`、`intervalTracker`、`passedCameraTracker`、`trafficLightResolver`、`roadDataMerger`、`cruiseRequestPolicy`、`cruiseUiState`、`baiduMappers`）以及 `src/domain/accel/` 零百加速全套模块（`models`、`performanceCalculator`、`zeroHundredSession`、`accelSpeedFilter`、`accelMilestoneTracker`、`accelHistoryFormatter`、`accelAssistPolicy`）；配套 4 组共 37 项 Vitest 单测。
+- **验证状态**：
+  - **【代码确认】**：`web/server`（`tsc`）与 `web/client`（`tsc --noEmit` + `vite build`）均零错误通过；`git status` 确认未改动任何 Android 目录或仓库外围配置；未写入任何真实密钥或本机绝对路径。
+  - **【单测确认】**：`web/server` `npm test` 8/8 通过；`web/client` `npm test` 37/37 通过（合计 45 项）；编译后的 `web/server/dist/index.js` 本地启动并实测返回 `/api/health` 与 `web/client/dist/index.html`（HTTP 200）。
+  - **【未验证】**：iPhone Safari / PWA 真机表现、公网 HTTPS 联调、百度真实测速电子眼/区间样本、实车 GPS 与零百实车精度等均保持【未验证】。
+
+### 3.3 M2 — 极简巡航主界面、浏览器适配层与隐藏 7 连点 10 段模拟模式（2026-12-11）
+
+- **背景**：M1 通过后，按里程碑 M2 完整复刻 Android v3.1.1 的极简巡航界面与设计系统（复用 `DESIGN_SYSTEM.md` 色彩、Inter 字体、物理弹簧与 `SevereEdgeGlow`），接入浏览器定位/常亮/同域巡航代理，并移植隐藏 7 连点 10 段巡航模拟剧本，全部收敛在 `web/client/` 内。
+- **实际改动**：
+  1. **字体与设计 Token（`web/client/public/fonts/`、`src/ui/theme/`）**：复用 Android 6 字重 Inter 子集 `.ttf`（零 CDN 依赖），落地 `tokens.ts`（明暗 `SlmColors`、`GaugeSpring` 物理积分器、统一同步相位 `computeSeverePulseAlpha`）与 `global.css`（安全区、禁缩放/误选、`prefers-reduced-motion`）。
+  2. **浏览器服务适配层（`src/services/`）**：实现 `settingsStore.ts`（`localStorage` 持久化）、`wakeLock.ts`（iOS 16.4+ Screen Wake Lock + 前台自动续锁）、`geolocation.ts`（`watchPosition` + 2.5s 防闪断 hold + `visibilitychange` 切回前台重启并清陈旧快照）、`cruiseProvider.ts`（对接 `/api/cruise/*`、`PassedCameraTracker`、`IntervalTracker`、60s 冷却与 `ServiceFailurePolicy`）。
+  3. **巡航核心视觉组件与页面（`src/ui/components/`、`src/ui/screens/`、`src/demo/`）**：
+     - `SpeedGauge.tsx`（160 km/h 满表 rAF 物理弹簧 Canvas、无定位 `—` 呼吸占位、同步红闪 + `StatusBadge`）；
+     - `LimitSign.tsx`（沿 160 km/h 弧线动态定位 `GaugeWithSign`，对称安全余量防裁切、3 位数自适应字号）；
+     - `SevereEdgeGlow.tsx`（`pointer-events: none` 100% 触摸穿透全屏四边红光，与表盘/均速圆盘同频呼吸）；
+     - `IntervalAvgCircle.tsx`、`CameraCapsule.tsx`、`TrafficLightCapsule.tsx`（250ms 墙钟翻相 + 多方向矢量化箭头）、`SlmControls.tsx`；
+     - `CruiseLayoutMetrics.ts` + `CruiseContent.tsx`（竖屏主表固定居中、底部三档贴底自适应与极端并发均速+多灯并排）；
+     - `SettingsScreen.tsx`（超速阈值、保持屏幕常亮、外观模式深/浅/跟随系统、关于页版本号 7 连点 3 秒窗口解锁开发者选项）；
+     - `cruiseDemoScenario.ts` + `CruiseDemoScreen.tsx`（10 段巡航演示剧本与可折叠顶部控制条）。
+  4. **单测补充**：新增 `src/demo/cruiseDemoAndLayout.test.ts`（6 项单测，覆盖 10 段剧本红线、三档并发排布与物理弹簧收敛）。
+- **验证状态**：
+  - **【代码确认】**：`web/client` `tsc --noEmit` + `vite build` 零错误通过；`git status` 确认未改动任何 Android 文件。
+  - **【单测确认】**：`web/client` `npm test` 43/43 通过，`web/server` `npm test` 8/8 通过（合计 51 项）。
+  - **【桌面模拟确认】**：通过本机 `web/server` + 桌面浏览器 `390×844` 竖屏视口完整实测主页占位态、设置 7 连点解锁、10 段剧本（含普通超速无红光、单点严重超速四边红光、并发三方向红绿灯+均速圆盘+区间胶囊无重叠、高速 120 限速无裁切、控制条折叠/点击退出）与深/浅色模式切换，控制台零报错；期间发现并修复了居中浮层 `transform` 被入场动画覆盖导致控制条右偏及 3 位数限速牌字号偏紧 2 处问题后二次复验通过。
+  - **【未验证】**：iPhone Safari / 主屏幕 PWA 真机表现、真机 Wake Lock / 前台恢复与实车道路 GPS/电子眼/区间均保持【未验证】。
+
+### 3.4 M3 — 按需 rAF 优化、缓存分层、零百加速与离线语音、完整设置页与 PWA 封装（2026-12-11）
+
+- **背景**：M2 通过后，按确认方案在 M3 落地三项前置收敛（按需启停 rAF 省电优化、`manifest.webmanifest` 纳入 `no-cache` 与静态缓存分层、前端保持纯 HTTP 巡航并同步文档），同时完成零百加速页、5 套离线 WAV 语音、历史展开与二次确认、可选加速度计辅助、零百 5 场景模拟、数据服务与密钥页以及 PWA 封装。
+- **实际改动**：
+  1. **省电与静态缓存优化**：
+     - `SevereEdgeGlow.tsx`、`SpeedGauge.tsx`、`LimitSign.tsx`、`IntervalAvgCircle.tsx` 及新增 `AccelGauge.tsx` 统一改为**按需启停 rAF**（动画收敛且无呼吸态时自动停帧，非严重超速期 `SevereEdgeGlow` 0 CPU/GPU）；
+     - `web/server/src/server.ts` 调整静态 `Cache-Control`：`.html`、`sw.js`、`manifest.webmanifest` 为 `no-cache`，仅 `/assets/*` 为 `immutable`，其余无哈希静态资源为 `max-age=86400`，并补齐 `web/server/test/server.test.ts` 断言。
+  2. **零百加速服务与 PWA 资产**：
+     - 复制 Android 10 个预制离线 WAV 至 `web/client/public/audio/`；生成 `apple-touch-icon.png` / `icon-192.png` / `icon-512.png` / `icon.svg`，落地 `manifest.webmanifest` 与 `sw.js`（预缓存前端壳、6 字重 Inter 字体与 10 个 WAV，`/api/*` 与 `/ws/*` 直通不缓存），并在 `index.html` 与 `main.tsx` 完成注册；
+     - 实现 `accelVoice.ts`（Web Audio 离线解码 + 首次点击静默解锁，默认「冰糖」）、`accelSensor.ts`（仅用户点击开启开关时调用 iOS `DeviceMotionEvent.requestPermission()`）、`accelStore.ts`（`localStorage` 历史持久化）与 `accelDemoTimelines.ts`（5 场景合成剧本）。
+  3. **零百加速页与完整设置/密钥页**：
+     - `SlmControls.tsx` 新增 `SlmDialog`（24px 同心卡片 + 40% scrim）及 `SlmTopBar` 右侧插槽；
+     - 实现 `AccelGauge.tsx` 与 `AccelScreen.tsx`（进页自动待命、60 km/h 刻度点、绿点就绪、实时 `0–60`、`ScoreStrip`、`<40 km/h` 静默重置、历史摘要与展开 10 分段、单删/清空 `SlmDialog` 二次确认、隐藏 7 连点解锁的 5 场景模拟与 5 音色试听器）；
+     - 补齐 `SettingsScreen.tsx`（「工具与服务」：零百加速、零百音色、加速度计辅助、数据服务与密钥）与 `DataServicesScreen.tsx`（本机服务端 AK 覆盖/恢复确认 + 如实标注 HTTP 巡航实时状态与超视距/红绿灯「预留（未启用）」），并在 `ARCHITECTURE.md` 同步现状。
+  4. **单测补充**：新增 `src/services/accelServices.test.ts`（4 项单测，覆盖 5 音色资产映射、AK 脱敏、历史持久化与 3 条零百模拟剧本贯通真实 `ZeroHundredSession`）。
+- **验证状态**：
+  - **【代码确认】**：`web/server`（`tsc`）与 `web/client`（`tsc --noEmit` + `vite build`）零错误通过；`git status` 确认零 Android 目录改动。
+  - **【单测确认】**：`web/server` `npm test` 8/8 通过，`web/client` `npm test` 47/47 通过（合计 55 项）。
+  - **【桌面模拟确认】**：通过本机 `web/server` + 桌面浏览器 `390×844` 竖屏视口实测 `/manifest.webmanifest` 与 `/sw.js`（HTTP 200 + `no-cache`）、离线 WAV 试听（HTTP 200）、设置与数据服务 AK 覆盖/恢复弹窗、零百「标准 0–100」完整跑通（`4.9 s` / `0–60: 2.8 s` / `0.58 G` / 10 分段展开）及单删二次确认清空，零控制台报错；期间捕获并修复了模拟剧本并行 `setTimeout` 抖动导致 2000ms 静止确认偶发不足及 5 场景标签条横向滚动条问题，二次复验全部通过。
+  - **【未验证】**：iPhone Safari / 主屏幕 PWA 真机表现、断网离线启动与离线试听、真机 `DeviceMotionEvent.requestPermission()` 弹窗、车载蓝牙/CarPlay 混音与实车 0–100 精度均保持【未验证】。
+
+### 3.5 M4 前半段 — Caddy + systemd 轻量部署模板落地与零密钥/隔离/构建复验（2026-12-11）
+
+- **背景**：按已拍板约束（WQ-04 仅做 Caddy + Node.js systemd 直接运行模板；WQ-07 暂不动根 `README.md` 与 `project-docs/`），先行落地 `web/deploy/` 模板并执行全量卫生核验与构建/单测复验，待用户确认后再做 `web/` Git 提交与公网部署。
+- **实际改动**：
+  1. `web/deploy/Caddyfile.example`：公网 HTTPS 自动 TLS 反向代理模板（含 `zstd`/`gzip`、基础安全头、`reverse_proxy 127.0.0.1:3000` 及 WebSocket 透传）。
+  2. `web/deploy/velora-web.service.example`：Node.js 20+ 单进程 systemd 守护单元模板（`EnvironmentFile` 读取独立 `.env`、`NoNewPrivileges`、`PrivateTmp`、故障自动重启）。
+  3. `web/deploy/DEPLOY.md`：极简部署说明（拉取与构建、`.env` 权限配置、systemd 启动、Caddy 校验与重载、日常更新、日志排查及真机验收指引）。
+  4. `web/docs/` 状态同步：更新 `HANDOFF.md`、`IMPLEMENTATION_STATUS.md`、`ARCHITECTURE.md`、`README.md`、`PRODUCT_REQUIREMENTS.md`、`OPEN_QUESTIONS.md`，严格区分模板已落地与公网/真机/实车【未验证】。
+- **验证状态**：
+  - **【代码确认】**：`web/server`（`npm run typecheck` + `npm run build`）与 `web/client`（`npm run typecheck` + `npm run build`）均零错误通过；全量扫描 `web/` 文本文件未检出真实密钥、`.env` 实体文件或个人本机绝对路径；`git status` 确认未改动任何 Android 目录、`app/`、Gradle、根 `.gitignore`、根 `README.md` 或 `project-docs/`。
+  - **【单测确认】**：`web/server` `npm test` 8/8 通过，`web/client` `npm test` 47/47 通过（合计 55 项）。
+  - **【未验证】**：`web/deploy/` 模板在真实 Linux VPS 上的 systemd/Caddy 实机部署、公网 HTTPS 访问、iPhone Safari / 主屏幕 PWA 真机模拟验收（`WEB-V01`~`WEB-V05`）及全部实车道路验证（`WEB-R01`~`WEB-R05`）均保持【未验证】。
+
+### 3.6 M4 迭代 — GPU 切页转场、纯 GPU 红光与 1:1 Android 小地图/大地图展开及「去导航」（2026-12-11）
+
+- **背景**：`84ce9e8` 推送并在公网 Ubuntu VPS（Caddy + systemd）首次跑通 HTTPS `/api/health` 后，用户在安卓手机真机试用时反馈「切页硬切」，并决定按 Android v3.1.1 视觉基准补齐「右上角羽化小地图 → 临界阻尼弹簧展开大地图 + 顶栏『去导航』外跳原生导航 App」。
+- **实际改动**：
+  1. **服务端与部署模板（`web/server/`、`web/deploy/`）**：新增可选 `BAIDU_BROWSER_AK` 环境变量与 `GET /api/config` 下发接口（`no-store`，不泄露服务端 AK）；`Caddyfile.example` 将 `Referrer-Policy` 调整为 `strict-origin-when-cross-origin` 以兼容百度浏览器端 AK 的 Referer 白名单校验；新增 `server.test.ts` 第 9 项单测。
+  2. **动效与渲染优化（`tokens.ts`、`global.css`、`SevereEdgeGlow.tsx`、`App.tsx`）**：缓存 `prefersReducedMotion()` 避免 rAF 每帧调用 `matchMedia`；`SevereEdgeGlow` 改造为纯 GPU 静态渐变 + inset 描边 + 仅动画 `opacity`（零每帧全屏 Canvas 重绘）；`App.tsx` 改造为稳定 key 的 GPU 推入/弹出切页堆栈（主巡航/地图壳常驻不重建）。
+  3. **1:1 Android 地图与外跳导航（`MapBackdrop.tsx`、`BaiduMapView.tsx`、`MapTransitionLayer.tsx`、`externalNav.ts`、`DataServicesScreen.tsx`、`settingsStore.ts`）**：
+     - 1:1 移植 `homeScale = 0.38`、`MapTransitionSpring(1.0, 170)`、`HOME_MAP_ZOOM = 18` → `detailMapZoom = 16.604` 视觉比例尺连贯公式、CSS `mask-image` 羽化边缘与 `MapBackdrop` 几何降级底纹；
+     - 接入 `BMapGL` 活地图（WGS-84 → BD-09 蓝点定位、精度死区跟随、浅色默认/深色自定义 `styleJson`、展开态实时路况开关与一键归中）；
+     - 顶栏中胶囊设为「去导航」：`externalNav.ts` 按平台提供外跳入口（iOS：Apple 地图 / 高德 / 百度；Android：系统导航选择器 `geo:` 自动列出已装 App + 高德 / 百度）；
+     - 设置「数据服务与密钥」新增可选浏览器端地图 AK 本机覆盖/恢复，新增 `mapAndNav.test.ts` 4 项单测。
+- **验证状态**：
+  - **【代码确认】**：`web/server` 与 `web/client` `typecheck` + `build` 零错误；全量扫描零真实密钥/零个人路径；零 Android 目录改动。
+  - **【单测确认】**：`web/server` `npm test` 9/9 通过，`web/client` `npm test` 51/51 通过（合计 60 项）。
+  - **【公网冒烟】**：前一版本 `84ce9e8` 已在公网 HTTPS 服务器跑通 systemd + Caddy 自动 TLS 与 `/api/health`。
+  - **【未验证】**：本批切页转场、纯 GPU 红光、`BMapGL` 浅/深色底图与展开比例尺同步、「去导航」外跳在 Android/iPhone 真机上的实际表现，以及全部实车路测项均保持【未验证】。
+
+### 3.7 M4 收尾 — 公网真机反馈迭代、切换高德 JS API 2.0 与纯 CSS 合成线程展开（2026-12-11，`fbf6e0b` → `8e4f3c8` → `362b24a` → `26e9114`）
+
+- **背景**：`d0ec05d` 上线公网服务器并在 Android 手机 Chrome 真机连续实测后，依次暴露出 5 项体验问题：有 AK 加载前出现虚假底纹、`—` 切 `0` 硬切、小地图与大地图层级/首次展开空白瓦片、百度 `BMapGL` 手机端分辨率偏虚与手感偏涩、离手后展开与惯性掉 ~60Hz。本批次逐轮定位根因并完成收尾优化。
+- **实际改动**：
+  1. **加载态与读数过渡（`fbf6e0b`）**：有实时地图 Key 时加载前改纯页面底色（无虚假 `MapBackdrop`）；`SpeedGauge` 增加 `—` 淡出微缩 + 实时数字弹簧淡入过渡。
+  2. **零跳变与首次展开零空白（`8e4f3c8`）**：彻底取消对 WebGL 地图容器的 `scale(0.38)`，让画布自首帧起始终保持 `100% × 100%` 预载全屏瓦片，并统一小地图与大地图相机高度，消除首次展开空白网格与 LOD 跳档。
+  3. **切换高德 JS API 2.0 + 纯 GPU 静态双羽化层（`362b24a`）**：
+     - `web/server` 新增 `AMAP_JS_KEY`、`AMAP_SECURITY_JS_CODE` 及官方同域 `/_AMapService/*` 代理（服务端注入 `jscode`，绝不暴露浏览器）与 `server.test.ts` 第 10 项单测；`sw.js` 放行 `/_AMapService` 不缓存；
+     - 新增 `AMapView.tsx`（`AMAP_DEFAULT_ZOOM = 16.2`、`whitesmoke`/`dark` 主题、GCJ-02 矢量 SVG 蓝点、`touchZoomCenter: 0`、实时路况图层、`complete` 淡入；保留 `BaiduMapView` 回退）；
+     - 地图容器补 `touch-action: none`；`MapTransitionLayer` 用静态双羽化层替代每帧重写 `mask-image`；数据服务页显示当前底图引擎状态。
+  4. **纯 CSS 合成线程展开过渡（`26e9114`）**：删除 `MapTransitionLayer` 展开/收起的 JS `requestAnimationFrame` 循环，全面改为声明式纯 CSS `transition`（`560ms cubic-bezier(0.22, 1, 0.36, 1)` + `onTransitionEnd` 解锁交互），收起态保持 `pointerEvents: 'none'`，并记入 `WEB-B13` 平台边界。
+- **验证状态**：
+  - **【代码确认】**：`web/server` 与 `web/client` `typecheck` + `build` 零错误；全量扫描确认零真实密钥/IP/个人路径；零 Android 目录改动。
+  - **【单测确认】**：`web/server` 10/10 + `web/client` 51/51，合计 **61/61 全绿**。
+  - **【公网部署确认】**：公网 Ubuntu VPS（Node.js systemd + Caddy 自动 TLS）跑通 `/api/health`、`/api/config` 与 `/_AMapService/*` 代理。
+  - **【Android Chrome 真机实测确认】**：用户真机确认高德 2.0 清晰度与视觉观感明显优于百度且达标、小地图与大地图比例尺/层级一致、首次展开零空白、贴屏拖动流畅 120Hz；纯 CSS 合成线程改造后离手展开略有改善但变化不明显，确认受 Android LTPO / ROM 离手刷新率调度硬边界限制（`WEB-B13`）。
+  - **【未验证】**：iPhone Safari / 主屏幕 PWA 全量真机验收（当前无 iOS 设备）、零百离线语音/断网 PWA/常亮完整真机流程，以及全部实车道路测试（`WEB-R01`~`WEB-R05`）一律维持【未验证】。

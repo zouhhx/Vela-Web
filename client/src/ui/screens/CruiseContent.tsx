@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState } from 'react';
+import type { CruiseUiState } from '../../domain/cruiseUiState';
+import { CameraCapsule } from '../components/CameraCapsule';
+import { IntervalAvgCircle } from '../components/IntervalAvgCircle';
+import { GaugeWithSign } from '../components/LimitSign';
+import { TrafficLightCapsule } from '../components/TrafficLightCapsule';
+import type { SlmColors } from '../theme/tokens';
+import { resolveCruiseLowerMetrics } from './CruiseLayoutMetrics';
+
+export interface CruiseContentProps {
+  state: CruiseUiState;
+  colors: SlmColors;
+}
+
+/**
+ * 1:1 port of Android CruiseContent (CruiseScreen.kt):
+ * - Portrait: SpeedGauge anchored at fixed screen center (never pushed up by bottom capsules);
+ *   secondary capsules stack bottom-up with 3-tier responsive sizing and readability floors.
+ * - Landscape: Gauge + optional IntervalAvgCircle centered above compact capsules.
+ */
+export function CruiseContent({ state, colors }: CruiseContentProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: 390, height: 844 });
+
+  useEffect(() => {
+    const el = hostRef.current;
+    if (!el) return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setSize({ width: rect.width, height: rect.height });
+      }
+    };
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+
+  const landscape = size.width > size.height;
+  const showAvg = state.interval.phase === 'INSIDE' && state.intervalAvgVisible;
+  const hasTrafficLight =
+    state.trafficLight !== null &&
+    state.trafficLight.distanceM <= 300.0 &&
+    (state.trafficLight.phases.length > 0 || state.trafficLight.directions.length > 0);
+  const multiDirLight = (state.trafficLight?.directions.length ?? 0) > 1;
+
+  if (landscape) {
+    const gaugeSize = Math.min(200, Math.max(164, size.height * 0.52));
+    const avgSize = Math.round(gaugeSize * 0.58);
+    const signSize = Math.round(gaugeSize * 0.311);
+
+    return (
+      <div
+        ref={hostRef}
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          paddingTop: 'calc(env(safe-area-inset-top, 0px) + 10px)',
+          paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 10px)',
+          paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 18px)',
+          paddingRight: 'calc(env(safe-area-inset-right, 0px) + 18px)',
+        }}
+      >
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '26px',
+          }}
+        >
+          <GaugeWithSign
+            speedKmh={state.speedKmh}
+            overSpeed={state.overSpeed}
+            hasSpeed={state.showSpeed}
+            limit={state.limit}
+            gaugeSize={gaugeSize}
+            signSize={signSize}
+            safePad={14}
+            colors={colors}
+          />
+          {showAvg && (
+            <IntervalAvgCircle
+              avgKmh={Math.round(state.interval.avgKmh)}
+              state={state.intervalAvg}
+              limit={state.intervalLimit}
+              diameter={avgSize}
+              colors={colors}
+            />
+          )}
+        </div>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            width: '100%',
+          }}
+        >
+          <CameraCapsule
+            visible={state.cameraAhead}
+            cameraType={state.cameraType}
+            distText={state.cameraDistText}
+            label={state.cameraLabel}
+            limit={state.cameraLimit}
+            compact
+            colors={colors}
+          />
+          <TrafficLightCapsule info={state.trafficLight} compact colors={colors} />
+        </div>
+      </div>
+    );
+  }
+
+  // Portrait fixed-anchor layout matching CruiseScreen.kt
+  const verticalPad = 14;
+  const usableHeight = Math.max(320, size.height - verticalPad * 2);
+  const portraitGauge = Math.min(
+    296,
+    Math.max(180, size.width - 48),
+    Math.max(180, usableHeight * 0.4),
+  );
+  const portraitSign = Math.round(portraitGauge * 0.21);
+  const signSafePad = 18;
+  const gaugeTop = Math.max(signSafePad, (usableHeight - portraitGauge) / 2);
+  const belowHeight = Math.max(0, usableHeight - gaugeTop - portraitGauge);
+
+  const metrics = resolveCruiseLowerMetrics({
+    belowHeight,
+    showAvg,
+    hasCamera: state.cameraAhead,
+    hasTrafficLight,
+    multiDirLight,
+  });
+
+  return (
+    <div
+      ref={hostRef}
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        paddingTop: `calc(env(safe-area-inset-top, 0px) + ${verticalPad}px)`,
+        paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + ${verticalPad}px)`,
+      }}
+    >
+      <div
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+        }}
+      >
+        {/* Fixed-position SpeedGauge + dynamic LimitSign */}
+        <div
+          style={{
+            position: 'absolute',
+            top: `${Math.max(0, gaugeTop - signSafePad)}px`,
+            left: 0,
+            right: 0,
+            display: 'flex',
+            justifyContent: 'center',
+          }}
+        >
+          <GaugeWithSign
+            speedKmh={state.speedKmh}
+            overSpeed={state.overSpeed}
+            hasSpeed={state.showSpeed}
+            limit={state.limit}
+            gaugeSize={portraitGauge}
+            signSize={portraitSign}
+            safePad={signSafePad}
+            colors={colors}
+          />
+        </div>
+
+        {/* Bottom-anchored secondary capsules */}
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: `${belowHeight}px`,
+            padding: '0 18px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+          }}
+        >
+          {showAvg && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '14px',
+              }}
+            >
+              <IntervalAvgCircle
+                avgKmh={Math.round(state.interval.avgKmh)}
+                state={state.intervalAvg}
+                limit={state.intervalLimit}
+                diameter={metrics.avgDiameter}
+                colors={colors}
+              />
+              {metrics.pairAvgAndLight && (
+                <TrafficLightCapsule
+                  info={state.trafficLight}
+                  compact
+                  fromTop
+                  colors={colors}
+                />
+              )}
+            </div>
+          )}
+
+          <CameraCapsule
+            visible={state.cameraAhead}
+            cameraType={state.cameraType}
+            distText={state.cameraDistText}
+            label={state.cameraLabel}
+            limit={state.cameraLimit}
+            compact={metrics.compactCapsules}
+            spacious={metrics.spaciousCapsules}
+            colors={colors}
+          />
+
+          {!metrics.pairAvgAndLight && (
+            <TrafficLightCapsule
+              info={state.trafficLight}
+              compact={metrics.compactCapsules}
+              spacious={metrics.spaciousCapsules}
+              colors={colors}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
