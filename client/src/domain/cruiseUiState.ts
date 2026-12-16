@@ -20,6 +20,13 @@ import { filterSpeed } from './speedFilter';
 /** Show the camera capsule / enable over-speed enforcement this far ahead. */
 export const CAMERA_ALERT_RANGE_M = 800.0;
 
+/** Switch INSIDE interval capsule label to "区间测速结束" within this remaining distance. */
+export const INTERVAL_ENDING_THRESHOLD_M = 500.0;
+
+export function intervalInsideLabel(remainingM: number): string {
+  return remainingM <= INTERVAL_ENDING_THRESHOLD_M ? '区间测速结束' : '区间测速';
+}
+
 export type AppearanceMode = 'system' | 'light' | 'dark';
 
 export interface WebCruiseSettings {
@@ -115,10 +122,11 @@ export function buildCruiseUiState(params: {
   let distText: string;
 
   if (inside && roadUsable) {
+    const remaining = intervalRemainingM(road.interval);
     displayCameraType = 'INTERVAL';
     cameraLimit = intervalLimit;
-    label = '区间测速结束';
-    distText = formatDistance(intervalRemainingM(road.interval));
+    label = intervalInsideLabel(remaining);
+    distText = formatDistance(remaining);
   } else if (!cameraAhead) {
     displayCameraType = 'OTHER';
     cameraLimit = null;

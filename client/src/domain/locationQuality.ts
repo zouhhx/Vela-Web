@@ -34,12 +34,18 @@ export const LocationQuality = {
 
   ageMs(sample: GpsSample, nowElapsedMs: number, nowWallMs: number): number {
     const sampleElapsed = sample.elapsedMs ?? 0;
-    if (sampleElapsed > 0 && nowElapsedMs > 0) {
-      return Math.max(0, nowElapsedMs - sampleElapsed);
+    const hasElapsed = sampleElapsed > 0 && nowElapsedMs > 0;
+    const elapsedAge = hasElapsed ? Math.max(0, nowElapsedMs - sampleElapsed) : Number.POSITIVE_INFINITY;
+    const hasWall = sample.timestampMs > 0 && nowWallMs > 0;
+    const wallAge = hasWall ? Math.max(0, nowWallMs - sample.timestampMs) : Number.POSITIVE_INFINITY;
+
+    if (hasElapsed && hasWall) {
+      // Combine fix acquisition wall-clock age with monotonic receipt age so cached/late
+      // iOS Safari fixes are rejected immediately while backwards wall jumps stay monotonic.
+      return Math.max(elapsedAge, wallAge);
     }
-    if (sample.timestampMs > 0 && nowWallMs > 0) {
-      return Math.max(0, nowWallMs - sample.timestampMs);
-    }
+    if (hasWall) return wallAge;
+    if (hasElapsed) return elapsedAge;
     return Number.POSITIVE_INFINITY;
   },
 

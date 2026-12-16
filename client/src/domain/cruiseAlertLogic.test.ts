@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_WEB_CRUISE_SETTINGS,
   buildCruiseUiState,
+  intervalInsideLabel,
   isCruiseSevereAlertActive,
 } from './cruiseUiState';
 import {
@@ -269,6 +270,42 @@ describe('Cruise alert separation & OverspeedDetector (Android v3.1.1 parity)', 
     expect(classifyOverspeed(66, 60, true, 'NONE', 10)).toBe('OVER');
     expect(classifyOverspeed(66.1, 60, true, 'NONE', 10)).toBe('SEVERE');
     expect(classifyOverspeed(100, 60, true, 'INSIDE', 10)).toBe('OVER');
+  });
+
+  it('shows 区间测速 while remaining > 500m inside interval and switches to 区间测速结束 at <= 500m', () => {
+    expect(intervalInsideLabel(1500)).toBe('区间测速');
+    expect(intervalInsideLabel(500.1)).toBe('区间测速');
+    expect(intervalInsideLabel(500)).toBe('区间测速结束');
+    expect(intervalInsideLabel(120)).toBe('区间测速结束');
+
+    const baseInterval: RoadData = {
+      ...createEmptyRoadData(),
+      interval: {
+        phase: 'INSIDE',
+        distanceToStartM: 0,
+        lengthM: 3_000.0,
+        traveledM: 1_200.0, // remaining 1800m > 500m
+        elapsedS: 50.0,
+        validSpeedS: 50.0,
+        avgKmh: 76.0,
+      },
+      intervalSpeedLimit: 80,
+      isValid: true,
+    };
+    const midState = buildState(baseInterval, 78.0, 10);
+    expect(midState.cameraLabel).toBe('区间测速');
+    expect(midState.cameraDistText).toBe('1.8km');
+
+    const nearEndState = buildState(
+      {
+        ...baseInterval,
+        interval: { ...baseInterval.interval, traveledM: 2_550.0 }, // remaining 450m <= 500m
+      },
+      78.0,
+      10,
+    );
+    expect(nearEndState.cameraLabel).toBe('区间测速结束');
+    expect(nearEndState.cameraDistText).toBe('450m');
   });
 
   it('RoadDataMerger.connectionStatus prioritizes ONLINE > CONNECTING > OFFLINE', () => {

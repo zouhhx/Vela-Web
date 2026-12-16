@@ -1,6 +1,7 @@
 import {
   type CruiseUiState,
   DEFAULT_WEB_CRUISE_SETTINGS,
+  intervalInsideLabel,
   isCruiseSevereAlertActive,
 } from '../domain/cruiseUiState';
 import { formatDistance } from '../domain/distanceFormat';
@@ -242,7 +243,7 @@ export function buildCruiseDemoFrame(
       intervalAvgVisible = true;
       cameraAhead = true;
       cameraType = 'INTERVAL';
-      cameraLabel = '区间测速结束';
+      cameraLabel = intervalInsideLabel(intervalRemainingM(interval));
       cameraDistText = formatDistance(intervalRemainingM(interval));
       cameraLimit = INTERVAL_LIMIT_KMH;
       break;
@@ -263,7 +264,7 @@ export function buildCruiseDemoFrame(
       intervalAvgVisible = true;
       cameraAhead = true;
       cameraType = 'INTERVAL';
-      cameraLabel = '区间测速结束';
+      cameraLabel = intervalInsideLabel(intervalRemainingM(interval));
       cameraDistText = formatDistance(intervalRemainingM(interval));
       cameraLimit = INTERVAL_LIMIT_KMH;
       break;
@@ -284,7 +285,7 @@ export function buildCruiseDemoFrame(
       intervalAvgVisible = true;
       cameraAhead = true;
       cameraType = 'INTERVAL';
-      cameraLabel = '区间测速结束';
+      cameraLabel = intervalInsideLabel(intervalRemainingM(interval));
       cameraDistText = formatDistance(intervalRemainingM(interval));
       cameraLimit = INTERVAL_LIMIT_KMH;
       break;
@@ -305,7 +306,7 @@ export function buildCruiseDemoFrame(
       intervalAvgVisible = true;
       cameraAhead = true;
       cameraType = 'INTERVAL';
-      cameraLabel = '区间测速结束';
+      cameraLabel = intervalInsideLabel(intervalRemainingM(interval));
       cameraDistText = formatDistance(intervalRemainingM(interval));
       cameraLimit = INTERVAL_LIMIT_KMH;
       trafficLight = multiDirectionLight(stepAnchorEpochMs);

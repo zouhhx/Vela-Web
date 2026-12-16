@@ -5,6 +5,7 @@ import {
   accelDebugStepsFor,
 } from '../../demo/accelDemoTimelines';
 import { AccelAssistPolicy } from '../../domain/accel/accelAssistPolicy';
+import { type AccelPreviousFix, resolveAccelGnssFix } from '../../domain/accel/accelGnssAdapter';
 import {
   AccelHistoryFormatter,
   type AccelHistoryItem,
@@ -18,7 +19,6 @@ import {
   ZeroHundredSession,
   shouldSilentRearm,
 } from '../../domain/accel/zeroHundredSession';
-import { LocationQuality } from '../../domain/locationQuality';
 import type { GpsSample } from '../../domain/models';
 import { AccelSensorService } from '../../services/accelSensor';
 import { AccelHistoryStore } from '../../services/accelStore';
@@ -39,6 +39,7 @@ export interface AccelScreenProps {
   voiceId: string;
   assistEnabled: boolean;
   devUnlocked: boolean;
+  voicePlayer?: AccelVoicePlayer;
   colors: SlmColors;
   onToggleVoice: (enabled: boolean) => void;
   onBack: () => void;
@@ -73,6 +74,7 @@ export function AccelScreen({
   voiceId,
   assistEnabled,
   devUnlocked,
+  voicePlayer,
   colors,
   onToggleVoice,
   onBack,
@@ -80,7 +82,8 @@ export function AccelScreen({
   const storeRef = useRef<AccelHistoryStore | null>(null);
   if (!storeRef.current) storeRef.current = new AccelHistoryStore();
 
-  const voicePlayerRef = useRef<AccelVoicePlayer | null>(null);
+  const ownsVoicePlayerRef = useRef(!voicePlayer);
+  const voicePlayerRef = useRef<AccelVoicePlayer | null>(voicePlayer ?? null);
   if (!voicePlayerRef.current) voicePlayerRef.current = new AccelVoicePlayer();
 
   const sensorRef = useRef<AccelSensorService | null>(null);
@@ -90,6 +93,7 @@ export function AccelScreen({
   const milestoneRef = useRef(new AccelMilestoneTracker());
   const sessionRef = useRef<ZeroHundredSession | null>(null);
   const lastFixMsRef = useRef(0);
+  const prevFixRef = useRef<AccelPreviousFix | null>(null);
   const lastRecordRef = useRef<TestRecord | null>(null);
   const newBestRef = useRef(false);
   const manualCancelRef = useRef(false);
@@ -219,7 +223,11 @@ export function AccelScreen({
       for (const t of simTimersRef.current) window.clearTimeout(t);
       simTimersRef.current = [];
       sensorRef.current?.stop();
-      player.dispose();
+      if (ownsVoicePlayerRef.current) {
+        player.dispose();
+      } else {
+        player.stop();
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -240,31 +248,29 @@ export function AccelScreen({
   // Feed live GPS samples into ZeroHundredSession (skipped while simulation mode is active)
   useEffect(() => {
     if (simActiveRef.current) return;
-    if (!gpsSample.hasFix || !gpsSample.hasSpeed) return;
+    const current = sessionRef.current;
+    if (!current) return;
     const elapsedMs = gpsSample.elapsedMs ?? 0;
-    if (elapsedMs <= 0) return;
-    const nowWall = Date.now();
-    if (!LocationQuality.canShowSpeed(gpsSample, elapsedMs, nowWall)) return;
     if (lastFixMsRef.current > 0 && elapsedMs <= lastFixMsRef.current) return;
 
-    const fix: GnssFix = {
-      elapsedMs,
-      wallMillis: gpsSample.timestampMs || nowWall,
-      speedMps: gpsSample.speedMps,
-      accuracyM: gpsSample.hasAccuracy ? gpsSample.accuracyM : Number.NaN,
-      speedAccuracyMps: gpsSample.hasSpeedAccuracy
-        ? (gpsSample.speedAccuracyMps ?? Number.NaN)
-        : Number.NaN,
-      latitude: gpsSample.latitude,
-      longitude: gpsSample.longitude,
+    const fix = resolveAccelGnssFix({
+      sample: gpsSample,
+      sessionState: current.getState(),
+      nowElapsedMs: performance.now(),
+      nowWallMs: Date.now(),
+      previousFix: prevFixRef.current,
+    });
+    if (!fix) return;
+
+    lastFixMsRef.current = fix.elapsedMs;
+    prevFixRef.current = {
+      elapsedMs: fix.elapsedMs,
+      latitude: fix.latitude,
+      longitude: fix.longitude,
     };
-    lastFixMsRef.current = elapsedMs;
     filterRef.current.onFix(fix.speedMps, fix.elapsedMs);
-    const current = sessionRef.current;
-    if (current) {
-      current.onGnssFix(fix);
-      maybeSpeak(current.getState(), fix.speedMps * 3.6);
-    }
+    current.onGnssFix(fix);
+    maybeSpeak(current.getState(), fix.speedMps * 3.6);
     forceRender();
   }, [gpsSample, forceRender, maybeSpeak]);
 

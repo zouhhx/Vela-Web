@@ -8,6 +8,48 @@ export interface CruiseLowerMetrics {
   avgDiameter: number;
 }
 
+export interface PortraitCruiseGeometry {
+  usableWidth: number;
+  usableHeight: number;
+  portraitGauge: number;
+  portraitSign: number;
+  signSafePad: number;
+  gaugeTop: number;
+  belowHeight: number;
+}
+
+/**
+ * Computes portrait cruise geometry strictly inside the safe-area-excluded content box
+ * so bottom-anchored capsules (`belowHeight`) can never overlap the fixed SpeedGauge
+ * even on iPhones with tall Dynamic Island + Home Indicator safe-area insets.
+ */
+export function computePortraitCruiseGeometry(
+  contentWidth: number,
+  contentHeight: number,
+): PortraitCruiseGeometry {
+  const usableWidth = Math.max(240, contentWidth);
+  const usableHeight = Math.max(260, contentHeight);
+  const signSafePad = 18;
+  const minGauge = usableHeight < 460 ? 150 : 180;
+  const portraitGauge = Math.min(
+    296,
+    Math.max(minGauge, usableWidth - 48),
+    Math.max(minGauge, usableHeight * 0.4),
+  );
+  const portraitSign = Math.round(portraitGauge * 0.21);
+  const gaugeTop = Math.max(signSafePad, (usableHeight - portraitGauge) / 2);
+  const belowHeight = Math.max(0, usableHeight - gaugeTop - portraitGauge);
+  return {
+    usableWidth,
+    usableHeight,
+    portraitGauge,
+    portraitSign,
+    signSafePad,
+    gaugeTop,
+    belowHeight,
+  };
+}
+
 /**
  * 1:1 port of Android resolveCruiseLowerMetrics (CruiseScreen.kt).
  * Deterministic 3-tier sizing for portrait lower-zone cruise elements below the fixed SpeedGauge.

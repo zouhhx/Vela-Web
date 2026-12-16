@@ -16,8 +16,33 @@ import {
 import { AMapView } from './AMapView';
 import { BaiduMapView } from './BaiduMapView';
 import { MiniLimitSign } from './LimitSign';
+import { MapBackdrop } from './MapBackdrop';
 import { SettingsButton, SlmDialog } from './SlmControls';
 import { TrafficLightCapsule } from './TrafficLightCapsule';
+
+export type ActiveMapEngine = 'loading' | 'amap' | 'baidu' | 'backdrop';
+
+/**
+ * Deterministic map engine selector:
+ * - While `/api/config` is still in flight (and no local map AK override exists), keep a clean
+ *   page background instead of flashing decorative `MapBackdrop`.
+ * - Prefer AMap JS API 2.0 when configured and healthy; fall back to Baidu BMapGL if available;
+ *   fall back to geometric `MapBackdrop` if unconfigured or all SDKs fail to load.
+ */
+export function selectMapEngine(params: {
+  configLoading: boolean;
+  amapConfigured: boolean;
+  amapJsKey: string;
+  amapFailed: boolean;
+  browserMapAk: string;
+  baiduFailed: boolean;
+}): ActiveMapEngine {
+  const { configLoading, amapConfigured, amapJsKey, amapFailed, browserMapAk, baiduFailed } = params;
+  if (configLoading) return 'loading';
+  if (amapConfigured && amapJsKey.trim().length > 0 && !amapFailed) return 'amap';
+  if (browserMapAk.trim().length > 0 && !baiduFailed) return 'baidu';
+  return 'backdrop';
+}
 
 export interface MapTransitionLayerProps {
   cruiseState: CruiseUiState;
@@ -25,6 +50,7 @@ export interface MapTransitionLayerProps {
   amapJsKey: string;
   amapConfigured: boolean;
   browserMapAk: string;
+  configLoading?: boolean;
   darkMap: boolean;
   trafficEnabled: boolean;
   mapExpanded: boolean;
@@ -78,6 +104,7 @@ export function MapTransitionLayer({
   amapJsKey,
   amapConfigured,
   browserMapAk,
+  configLoading = false,
   darkMap,
   trafficEnabled,
   mapExpanded,
@@ -97,6 +124,16 @@ export function MapTransitionLayer({
   const [cornerPressed, setCornerPressed] = useState(false);
   const [recenterKey, setRecenterKey] = useState(0);
   const [showNavPicker, setShowNavPicker] = useState(false);
+  const [amapFailed, setAmapFailed] = useState(false);
+  const [baiduFailed, setBaiduFailed] = useState(false);
+
+  useEffect(() => {
+    setAmapFailed(false);
+  }, [amapJsKey, amapConfigured]);
+
+  useEffect(() => {
+    setBaiduFailed(false);
+  }, [browserMapAk]);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -141,7 +178,7 @@ export function MapTransitionLayer({
     setCornerPressed(pressed);
   };
 
-  const hasPosition = gpsHasPosition(gpsSample);
+  const hasPosition = cruiseState.hasPosition && gpsHasPosition(gpsSample);
 
   const navPlatform = useMemo(() => detectNavPlatform(), []);
   const navOptions = useMemo(
@@ -155,7 +192,14 @@ export function MapTransitionLayer({
 
   const over = cruiseState.showSpeed && (cruiseState.overSpeed === 'OVER' || cruiseState.overSpeed === 'SEVERE');
   const hasValidLimit = cruiseState.limit !== null && cruiseState.limit > 0;
-  const useAmap = amapConfigured && amapJsKey.trim().length > 0;
+  const activeEngine = selectMapEngine({
+    configLoading,
+    amapConfigured,
+    amapJsKey,
+    amapFailed,
+    browserMapAk,
+    baiduFailed,
+  });
   const reveal = computeMapRevealTransforms(mapExpanded ? 1 : 0, landscape);
 
   const mapTransformTransition = reducedMotion
@@ -229,7 +273,9 @@ export function MapTransitionLayer({
             transition: mapTransformTransition,
           }}
         >
-          {useAmap ? (
+          {activeEngine === 'loading' ? (
+            <div style={{ position: 'absolute', inset: 0, backgroundColor: colors.bg }} />
+          ) : activeEngine === 'amap' ? (
             <AMapView
               jsKey={amapJsKey}
               latitude={gpsSample.latitude}
@@ -244,8 +290,9 @@ export function MapTransitionLayer({
               trafficEnabled={trafficEnabled}
               recenterKey={recenterKey}
               colors={colors}
+              onLoadFailed={() => setAmapFailed(true)}
             />
-          ) : (
+          ) : activeEngine === 'baidu' ? (
             <BaiduMapView
               ak={browserMapAk}
               latitude={gpsSample.latitude}
@@ -260,7 +307,10 @@ export function MapTransitionLayer({
               trafficEnabled={trafficEnabled}
               recenterKey={recenterKey}
               colors={colors}
+              onLoadFailed={() => setBaiduFailed(true)}
             />
+          ) : (
+            <MapBackdrop colors={colors} landscape={landscape} />
           )}
         </div>
       </div>

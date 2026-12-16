@@ -5,7 +5,10 @@ import {
   buildCruiseDemoFrame,
   demoStepStartMs,
 } from './cruiseDemoScenario';
-import { resolveCruiseLowerMetrics } from '../ui/screens/CruiseLayoutMetrics';
+import {
+  computePortraitCruiseGeometry,
+  resolveCruiseLowerMetrics,
+} from '../ui/screens/CruiseLayoutMetrics';
 import {
   SLM_MOTION,
   computeSeverePulseAlpha,
@@ -39,7 +42,11 @@ describe('CruiseDemoScenario (10-stage timeline)', () => {
     expect(sevFrame.severeAlertActive).toBe(true);
   });
 
-  it('verifies interval inside severe avg triggers edge glow even when instant speed is normal', () => {
+  it('verifies interval inside severe avg triggers edge glow and switches capsule label near exit', () => {
+    const insideIdx = CRUISE_DEMO_STEPS.findIndex((s) => s.id === 'interval_inside_normal');
+    const earlyFrame = buildCruiseDemoFrame(demoStepStartMs(insideIdx) + 500, 10);
+    expect(earlyFrame.uiState.cameraLabel).toBe('区间测速');
+
     const idx = CRUISE_DEMO_STEPS.findIndex((s) => s.id === 'interval_inside_severe');
     const frame = buildCruiseDemoFrame(demoStepStartMs(idx) + 500, 10);
     expect(frame.uiState.speedKmh).toBe(76);
@@ -47,6 +54,10 @@ describe('CruiseDemoScenario (10-stage timeline)', () => {
     expect(frame.uiState.intervalAvgVisible).toBe(true);
     expect(frame.uiState.intervalAvg).toBe('SEVERE');
     expect(frame.severeAlertActive).toBe(true);
+
+    const endIdx = CRUISE_DEMO_STEPS.findIndex((s) => s.id === 'max_density_concurrent');
+    const nearEndFrame = buildCruiseDemoFrame(demoStepStartMs(endIdx) + 500, 10);
+    expect(nearEndFrame.uiState.cameraLabel).toBe('区间测速结束');
   });
 
   it('covers all 10 stages and marks finished at total duration', () => {
@@ -92,6 +103,18 @@ describe('CruiseLayoutMetrics & theme physics', () => {
     });
     expect(tight.tier).toBe('COMPACT');
     expect(tight.avgDiameter).toBe(84);
+  });
+
+  it('keeps portrait gauge and bottom capsules strictly non-overlapping under iPhone safe areas', () => {
+    // Typical iPhone 15 Pro portrait (390x844 minus 59px top + 34px bottom safe area + 28px padding = 723px)
+    const iphone = computePortraitCruiseGeometry(390, 723);
+    expect(iphone.gaugeTop + iphone.portraitGauge + iphone.belowHeight).toBeLessThanOrEqual(723);
+    expect(iphone.belowHeight).toBeGreaterThan(180);
+
+    // Compact iPhone SE / split viewport content height
+    const compact = computePortraitCruiseGeometry(375, 560);
+    expect(compact.gaugeTop + compact.portraitGauge + compact.belowHeight).toBeLessThanOrEqual(560);
+    expect(compact.portraitGauge).toBeLessThanOrEqual(296);
   });
 
   it('computes 160 km/h gauge angles (80 km/h = 180 deg) and converges GaugeSpring cleanly', () => {

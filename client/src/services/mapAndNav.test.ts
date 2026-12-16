@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEmptyGpsSample, type GpsSample } from '../domain/models';
 import { AMAP_DEFAULT_ZOOM } from '../ui/components/AMapView';
 import { MAP_DEFAULT_ZOOM } from '../ui/components/BaiduMapView';
-import { computeMapRevealTransforms } from '../ui/components/MapTransitionLayer';
+import {
+  computeMapRevealTransforms,
+  selectMapEngine,
+} from '../ui/components/MapTransitionLayer';
+import { WebCruiseProvider } from './cruiseProvider';
 import { buildExternalNavOptions, detectNavPlatform } from './externalNav';
 
 describe('Map zoom, pure-GPU reveal curtains, and external nav schemes', () => {
@@ -53,5 +58,153 @@ describe('Map zoom, pure-GPU reveal curtains, and external nav schemes', () => {
 
     const desktopOpts = buildExternalNavOptions('other', null);
     expect(desktopOpts.every((o) => o.openInNewTab === true)).toBe(true);
+  });
+
+  it('selects loading state before /api/config resolves and falls back cleanly on SDK load failure', () => {
+    expect(
+      selectMapEngine({
+        configLoading: true,
+        amapConfigured: false,
+        amapJsKey: '',
+        amapFailed: false,
+        browserMapAk: '',
+        baiduFailed: false,
+      }),
+    ).toBe('loading');
+
+    expect(
+      selectMapEngine({
+        configLoading: false,
+        amapConfigured: true,
+        amapJsKey: 'AMAP_KEY',
+        amapFailed: false,
+        browserMapAk: 'BAIDU_AK',
+        baiduFailed: false,
+      }),
+    ).toBe('amap');
+
+    // AMap SDK blocked/failed -> automatically falls back to Baidu BMapGL
+    expect(
+      selectMapEngine({
+        configLoading: false,
+        amapConfigured: true,
+        amapJsKey: 'AMAP_KEY',
+        amapFailed: true,
+        browserMapAk: 'BAIDU_AK',
+        baiduFailed: false,
+      }),
+    ).toBe('baidu');
+
+    // Both failed -> falls back to geometric MapBackdrop
+    expect(
+      selectMapEngine({
+        configLoading: false,
+        amapConfigured: true,
+        amapJsKey: 'AMAP_KEY',
+        amapFailed: true,
+        browserMapAk: 'BAIDU_AK',
+        baiduFailed: true,
+      }),
+    ).toBe('backdrop');
+  });
+});
+
+describe('WebCruiseProvider client fetch timeout, deduplication, and session reset', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it('aborts hanging cruise fetch on client timeout, recovers on next poll, deduplicates ticks, and resets ACTIVE to IDLE', async () => {
+    vi.useFakeTimers();
+    let cruiseCallCount = 0;
+    const requestedPointLists: string[] = [];
+
+    const mockFetch = vi.fn((input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/health')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, configured: true }), { status: 200 }),
+        );
+      }
+      if (url.includes('/api/cruise/')) {
+        cruiseCallCount += 1;
+        const parsedUrl = new URL(url, 'http://localhost');
+        requestedPointLists.push(parsedUrl.searchParams.get('point_list') ?? '');
+        if (cruiseCallCount === 1) {
+          // Hang until client AbortController times out
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              status: 0,
+              message: 'ok',
+              result: { routes: [{ route_id: 'r1', data_version: 'v1', camera_list: [] }] },
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    });
+    vi.stubGlobal('fetch', mockFetch);
+
+    const provider = new WebCruiseProvider({
+      fetchTimeoutMs: 500,
+      healthTimeoutMs: 500,
+      pollIntervalMs: 1_000,
+    });
+    provider.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const nowWall = Date.now();
+    const nowElapsed = performance.now();
+    const sample: GpsSample = {
+      ...createEmptyGpsSample(),
+      latitude: 31.23,
+      longitude: 121.47,
+      speedMps: 10,
+      accuracyM: 6,
+      timestampMs: nowWall,
+      elapsedMs: nowElapsed,
+      hasFix: true,
+      hasAccuracy: true,
+      hasSpeed: true,
+    };
+
+    // Feeding the exact same fix twice must NOT duplicate it in point_list
+    provider.updateLocation(sample);
+    provider.updateLocation(sample);
+    expect(cruiseCallCount).toBe(1);
+    expect(requestedPointLists[0].split(';')).toHaveLength(1);
+
+    // Client timeout fires at 500ms -> marks UNAVAILABLE and releases inflight lock
+    await vi.advanceTimersByTimeAsync(550);
+    expect(provider.getSnapshot().serviceStatus.cruise).toBe('UNAVAILABLE');
+
+    // Advance past CruiseRequestPolicy's 30s moving interval, then feed fresh fix -> recovers cleanly to ACTIVE
+    await vi.advanceTimersByTimeAsync(30_000);
+    const sample2: GpsSample = {
+      ...sample,
+      latitude: 31.231,
+      timestampMs: Date.now(),
+      elapsedMs: performance.now(),
+    };
+    provider.updateLocation(sample2);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(cruiseCallCount).toBe(2);
+    expect(provider.getSnapshot().serviceStatus.cruise).toBe('ACTIVE');
+
+    // Foreground resume resetSession clears road and resets ACTIVE -> IDLE
+    provider.resetSession();
+    expect(provider.getSnapshot().road.isValid).toBe(false);
+    expect(provider.getSnapshot().serviceStatus.cruise).toBe('IDLE');
+
+    provider.stop();
   });
 });

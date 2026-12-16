@@ -5,7 +5,10 @@ import { IntervalAvgCircle } from '../components/IntervalAvgCircle';
 import { GaugeWithSign } from '../components/LimitSign';
 import { TrafficLightCapsule } from '../components/TrafficLightCapsule';
 import type { SlmColors } from '../theme/tokens';
-import { resolveCruiseLowerMetrics } from './CruiseLayoutMetrics';
+import {
+  computePortraitCruiseGeometry,
+  resolveCruiseLowerMetrics,
+} from './CruiseLayoutMetrics';
 
 export interface CruiseContentProps {
   state: CruiseUiState;
@@ -20,7 +23,12 @@ export interface CruiseContentProps {
  */
 export function CruiseContent({ state, colors }: CruiseContentProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ width: 390, height: 844 });
+  const [size, setSize] = useState({
+    width: 390,
+    height: 844,
+    contentWidth: 390,
+    contentHeight: 816,
+  });
 
   useEffect(() => {
     const el = hostRef.current;
@@ -28,14 +36,26 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        setSize({ width: rect.width, height: rect.height });
+        const style = window.getComputedStyle(el);
+        const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+        const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+        setSize({
+          width: rect.width,
+          height: rect.height,
+          contentWidth: Math.max(0, rect.width - padX),
+          contentHeight: Math.max(0, rect.height - padY),
+        });
       }
     };
     update();
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(update);
       ro.observe(el);
-      return () => ro.disconnect();
+      window.addEventListener('resize', update);
+      return () => {
+        ro.disconnect();
+        window.removeEventListener('resize', update);
+      };
     }
     window.addEventListener('resize', update);
     return () => window.removeEventListener('resize', update);
@@ -50,7 +70,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
   const multiDirLight = (state.trafficLight?.directions.length ?? 0) > 1;
 
   if (landscape) {
-    const gaugeSize = Math.min(200, Math.max(164, size.height * 0.52));
+    const gaugeSize = Math.min(200, Math.max(164, size.contentHeight * 0.52));
     const avgSize = Math.round(gaugeSize * 0.58);
     const signSize = Math.round(gaugeSize * 0.311);
 
@@ -122,18 +142,15 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
     );
   }
 
-  // Portrait fixed-anchor layout matching CruiseScreen.kt
+  // Portrait fixed-anchor layout matching CruiseScreen.kt inside safe-area-excluded content box
   const verticalPad = 14;
-  const usableHeight = Math.max(320, size.height - verticalPad * 2);
-  const portraitGauge = Math.min(
-    296,
-    Math.max(180, size.width - 48),
-    Math.max(180, usableHeight * 0.4),
-  );
-  const portraitSign = Math.round(portraitGauge * 0.21);
-  const signSafePad = 18;
-  const gaugeTop = Math.max(signSafePad, (usableHeight - portraitGauge) / 2);
-  const belowHeight = Math.max(0, usableHeight - gaugeTop - portraitGauge);
+  const {
+    portraitGauge,
+    portraitSign,
+    signSafePad,
+    gaugeTop,
+    belowHeight,
+  } = computePortraitCruiseGeometry(size.contentWidth, size.contentHeight);
 
   const metrics = resolveCruiseLowerMetrics({
     belowHeight,

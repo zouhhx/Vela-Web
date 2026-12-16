@@ -245,8 +245,14 @@ describe('LocationQuality, CoordUtil, SpeedFilter & DistanceFormat', () => {
     expect(stExpired.speed).toBe(false);
 
     // Missing speed hides speed even when GOOD
-    const noSpeed = { ...good, hasSpeed: false, elapsedMs: 14_000 };
+    const noSpeed = { ...good, hasSpeed: false, elapsedMs: 14_000, timestampMs: 104_000 };
     expect(LocationQuality.canShowSpeed(noSpeed, 14_500, 104_500)).toBe(false);
+
+    // Late/cached iOS Safari fix: freshly received (elapsedAge = 0) but pos.timestamp is 15s old
+    const cachedFix = { ...good, elapsedMs: 20_000, timestampMs: 100_000 };
+    expect(LocationQuality.ageMs(cachedFix, 20_000, 115_000)).toBe(15_000);
+    expect(LocationQuality.canFeedRoadData(cachedFix, 20_000, 115_000)).toBe(false);
+    expect(LocationQuality.canShowSpeed(cachedFix, 20_000, 115_000)).toBe(false);
   });
 
   it('converts coordinates, computes haversine, filters speed deadband, and formats distance', () => {

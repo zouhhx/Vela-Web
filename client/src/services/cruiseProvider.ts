@@ -36,6 +36,14 @@ type Listener = (snapshot: CruiseProviderSnapshot) => void;
 
 const POLL_INTERVAL_MS = 5_000;
 const MAX_TRACK_POINTS = 25;
+const CLIENT_FETCH_TIMEOUT_MS = 12_000;
+const HEALTH_FETCH_TIMEOUT_MS = 8_000;
+
+export interface WebCruiseProviderOptions {
+  fetchTimeoutMs?: number;
+  healthTimeoutMs?: number;
+  pollIntervalMs?: number;
+}
 
 /**
  * Web cruise provider backed by the same-origin `/api/cruise/*` proxy.
@@ -58,11 +66,21 @@ export class WebCruiseProvider {
   private serverDefaultAkConfigured = false;
   private customServerAk = '';
 
-  private pollTimer: number | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private inflightAbort: AbortController | null = null;
   private runGeneration = 0;
   private dataGeneration = 0;
   private started = false;
+
+  private readonly fetchTimeoutMs: number;
+  private readonly healthTimeoutMs: number;
+  private readonly pollIntervalMs: number;
+
+  constructor(options: WebCruiseProviderOptions = {}) {
+    this.fetchTimeoutMs = options.fetchTimeoutMs ?? CLIENT_FETCH_TIMEOUT_MS;
+    this.healthTimeoutMs = options.healthTimeoutMs ?? HEALTH_FETCH_TIMEOUT_MS;
+    this.pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+  }
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -98,9 +116,9 @@ export class WebCruiseProvider {
     this.pausedUntilMs = 0;
     this.resetSession();
     void this.refreshHealth();
-    this.pollTimer = window.setInterval(() => {
+    this.pollTimer = setInterval(() => {
       void this.pollTick();
-    }, POLL_INTERVAL_MS);
+    }, this.pollIntervalMs);
   }
 
   stop(): void {
@@ -108,7 +126,7 @@ export class WebCruiseProvider {
     this.started = false;
     this.runGeneration += 1;
     if (this.pollTimer !== null) {
-      window.clearInterval(this.pollTimer);
+      clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
     this.cancelInflight();
@@ -136,6 +154,18 @@ export class WebCruiseProvider {
       return;
     }
 
+    // Deduplicate identical fixes re-emitted by periodic status ticks so point_list stays clean
+    const prev = this.latestGps;
+    if (
+      prev &&
+      prev.timestampMs === sample.timestampMs &&
+      prev.elapsedMs === sample.elapsedMs &&
+      prev.latitude === sample.latitude &&
+      prev.longitude === sample.longitude
+    ) {
+      return;
+    }
+
     this.latestGps = sample;
     this.track.push(sample);
     if (this.track.length > MAX_TRACK_POINTS) {
@@ -149,8 +179,13 @@ export class WebCruiseProvider {
   }
 
   async refreshHealth(): Promise<void> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.healthTimeoutMs);
     try {
-      const resp = await fetch('/api/health', { cache: 'no-store' });
+      const resp = await fetch('/api/health', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!resp.ok) return;
       const data = (await resp.json()) as { ok?: boolean; configured?: boolean };
       this.serverDefaultAkConfigured = Boolean(data.configured);
@@ -169,6 +204,8 @@ export class WebCruiseProvider {
       this.emit();
     } catch {
       // Ignore health check errors when offline
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -213,6 +250,11 @@ export class WebCruiseProvider {
 
     const controller = new AbortController();
     this.inflightAbort = controller;
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.fetchTimeoutMs);
     if (this.serviceStatus.cruise !== 'ACTIVE') {
       this.serviceStatus = { ...this.serviceStatus, cruise: 'CONNECTING' };
       this.emit();
@@ -284,10 +326,12 @@ export class WebCruiseProvider {
       };
       this.emit();
     } catch {
-      if (generation !== this.runGeneration || controller.signal.aborted) return;
+      if (generation !== this.runGeneration) return;
+      if (controller.signal.aborted && !timedOut) return;
       this.serviceStatus = { ...this.serviceStatus, cruise: 'UNAVAILABLE' };
       this.emit();
     } finally {
+      clearTimeout(timeoutId);
       if (this.inflightAbort === controller) {
         this.inflightAbort = null;
       }
@@ -369,6 +413,9 @@ export class WebCruiseProvider {
     this.latestGps = null;
     this.track = [];
     this.road = createEmptyRoadData();
+    if (this.serviceStatus.cruise === 'ACTIVE' || this.serviceStatus.cruise === 'CONNECTING') {
+      this.serviceStatus = { ...this.serviceStatus, cruise: 'IDLE' };
+    }
     this.emit();
   }
 

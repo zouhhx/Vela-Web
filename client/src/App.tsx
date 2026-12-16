@@ -5,6 +5,7 @@ import {
   isCruiseSevereAlertActive,
 } from './domain/cruiseUiState';
 import { AccelSensorService } from './services/accelSensor';
+import { AccelVoicePlayer } from './services/accelVoice';
 import { WebCruiseProvider } from './services/cruiseProvider';
 import { GeolocationService } from './services/geolocation';
 import {
@@ -31,6 +32,10 @@ interface StackEntry {
 }
 
 const POP_EXIT_MS = 260;
+const CONFIG_FETCH_TIMEOUT_MS = 8_000;
+const CONFIG_RETRY_DELAY_MS = 2_500;
+
+type ConfigLoadState = 'loading' | 'ready' | 'error';
 
 function useSystemDarkTheme(): boolean {
   const [dark, setDark] = useState(() => {
@@ -57,6 +62,7 @@ export function App() {
   const [serverAmapJsKey, setServerAmapJsKey] = useState('');
   const [serverAmapConfigured, setServerAmapConfigured] = useState(false);
   const [serverBrowserMapAk, setServerBrowserMapAk] = useState('');
+  const [configState, setConfigState] = useState<ConfigLoadState>('loading');
 
   const nextIdRef = useRef(0);
   const exitTimersRef = useRef<number[]>([]);
@@ -78,34 +84,61 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/config', { cache: 'no-store' })
-      .then((resp) => (resp.ok ? resp.json() : null))
-      .then(
-        (
-          data: {
-            amapJsKey?: string;
-            amapConfigured?: boolean;
-            browserMapAk?: string;
-          } | null,
-        ) => {
-          if (!cancelled && data) {
-            if (typeof data.amapJsKey === 'string') {
-              setServerAmapJsKey(data.amapJsKey.trim());
-            }
-            if (typeof data.amapConfigured === 'boolean') {
-              setServerAmapConfigured(data.amapConfigured);
-            }
-            if (typeof data.browserMapAk === 'string') {
-              setServerBrowserMapAk(data.browserMapAk.trim());
-            }
+    let retryTimer: number | null = null;
+    let activeAbort: AbortController | null = null;
+
+    const loadConfig = async (attempt: number) => {
+      const controller = new AbortController();
+      activeAbort = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), CONFIG_FETCH_TIMEOUT_MS);
+      try {
+        const resp = await fetch('/api/config', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = (await resp.json()) as {
+          amapJsKey?: string;
+          amapConfigured?: boolean;
+          browserMapAk?: string;
+        } | null;
+        if (!cancelled && data) {
+          if (typeof data.amapJsKey === 'string') {
+            setServerAmapJsKey(data.amapJsKey.trim());
           }
-        },
-      )
-      .catch(() => {
-        // Offline or unconfigured: falls back cleanly to geometric MapBackdrop
-      });
+          if (typeof data.amapConfigured === 'boolean') {
+            setServerAmapConfigured(data.amapConfigured);
+          }
+          if (typeof data.browserMapAk === 'string') {
+            setServerBrowserMapAk(data.browserMapAk.trim());
+          }
+        }
+        if (!cancelled) {
+          setConfigState('ready');
+        }
+      } catch {
+        if (cancelled) return;
+        if (attempt === 0) {
+          retryTimer = window.setTimeout(() => {
+            if (!cancelled) void loadConfig(1);
+          }, CONFIG_RETRY_DELAY_MS);
+        } else {
+          // Offline or unreachable after retry: settle so map falls back cleanly to MapBackdrop
+          setConfigState('error');
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (activeAbort === controller) {
+          activeAbort = null;
+        }
+      }
+    };
+
+    void loadConfig(0);
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      activeAbort?.abort();
     };
   }, []);
 
@@ -156,11 +189,19 @@ export function App() {
   const cruiseRef = useRef<WebCruiseProvider | null>(null);
   const wakeLockRef = useRef<WakeLockController | null>(null);
   const accelSensorProbeRef = useRef<AccelSensorService | null>(null);
+  const accelVoiceRef = useRef<AccelVoicePlayer | null>(null);
 
   if (!geoRef.current) geoRef.current = new GeolocationService();
   if (!cruiseRef.current) cruiseRef.current = new WebCruiseProvider();
   if (!wakeLockRef.current) wakeLockRef.current = new WakeLockController();
   if (!accelSensorProbeRef.current) accelSensorProbeRef.current = new AccelSensorService();
+  if (!accelVoiceRef.current) accelVoiceRef.current = new AccelVoicePlayer();
+
+  useEffect(() => {
+    const player = accelVoiceRef.current!;
+    player.attachAutoUnlock();
+    return () => player.dispose();
+  }, []);
 
   const [geoSnap, setGeoSnap] = useState(() => geoRef.current!.getSnapshot());
   const [cruiseSnap, setCruiseSnap] = useState(() => cruiseRef.current!.getSnapshot());
@@ -244,7 +285,11 @@ export function App() {
           onAppearanceMode={(appearanceMode: AppearanceMode) => updateSettings({ appearanceMode })}
           onAccelVoiceId={(accelVoiceId) => updateSettings({ accelVoiceId })}
           onToggleAccelAssist={(enabled) => void handleToggleAccelAssist(enabled)}
-          onOpenAccel={() => pushRoute('accel')}
+          onOpenAccel={() => {
+            // Unlock Web Audio synchronously inside the iOS Safari user tap gesture
+            accelVoiceRef.current?.unlock();
+            pushRoute('accel');
+          }}
           onOpenDataServices={() => pushRoute('data-services')}
           onUnlockDev={() => setDevUnlocked(true)}
           onOpenCruiseDemo={() => pushRoute('cruise-demo')}
@@ -260,6 +305,7 @@ export function App() {
           customBrowserMapAk={settings.customBrowserMapAk}
           serverBrowserMapAkConfigured={serverBrowserMapAk.length > 0}
           serverAmapConfigured={serverAmapConfigured}
+          configLoading={configState === 'loading'}
           serviceStatus={cruiseSnap.serviceStatus}
           colors={colors}
           onSaveCustomAk={(customServerAk) => updateSettings({ customServerAk })}
@@ -279,6 +325,7 @@ export function App() {
           voiceId={settings.accelVoiceId}
           assistEnabled={settings.accelAssistEnabled}
           devUnlocked={devUnlocked}
+          voicePlayer={accelVoiceRef.current!}
           colors={colors}
           onToggleVoice={(accelVoiceEnabled) => updateSettings({ accelVoiceEnabled })}
           onBack={popRoute}
@@ -307,6 +354,7 @@ export function App() {
           amapJsKey={serverAmapJsKey}
           amapConfigured={serverAmapConfigured}
           browserMapAk={effectiveBrowserMapAk}
+          configLoading={configState === 'loading' && settings.customBrowserMapAk.trim().length === 0}
           darkMap={isDark}
           trafficEnabled={settings.mapTrafficEnabled}
           mapExpanded={mapExpanded}

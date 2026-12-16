@@ -73,6 +73,7 @@ describe('velora-web-server same-origin proxy', () => {
       amapFmapBaseUrl: `http://127.0.0.1:${upstreamPort}`,
       amapRestApiBaseUrl: `http://127.0.0.1:${upstreamPort}`,
       upstreamTimeoutMs: 5_000,
+      enableReservedProxies: true,
     });
     proxyServer = created.server;
     await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', resolve));
@@ -262,5 +263,155 @@ describe('velora-web-server same-origin proxy', () => {
     const masked = redactSecret('fetch failed https://api.map.baidu.com/?ak=MY_SECRET_1234&x=1 MY_SECRET_1234', 'MY_SECRET_1234');
     expect(masked).not.toContain('MY_SECRET_1234');
     expect(masked).toContain('ak=[REDACTED]');
+  });
+
+  it('blocks /_AMapService SSRF protocol-relative paths, traversal, and non-allowlisted REST routes', async () => {
+    capturedHttp = [];
+
+    const rawGet = (rawPath: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.get({ hostname: '127.0.0.1', port: proxyPort, path: rawPath }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+      });
+
+    // Protocol-relative host override attempt must never forward jscode upstream
+    expect(await rawGet('/_AMapService//attacker.example/steal?x=1')).toBe(400);
+    expect(await rawGet('/_AMapService/v4/map/%2e%2e/secret')).toBe(400);
+    expect(await rawGet('/_AMapService/v4/map/styles/../../secret')).toBe(400);
+    // Arbitrary high-cost AMap REST endpoints are blocked by allowlist
+    expect(await rawGet('/_AMapService/v3/place/text?keywords=coffee')).toBe(403);
+    expect(await rawGet('/_AMapService/v3/direction/driving?origin=1,1&destination=2,2')).toBe(403);
+    expect(capturedHttp).toHaveLength(0);
+  });
+
+  it('validates /api/cruise parameters and rejects cross-origin proxy requests', async () => {
+    capturedHttp = [];
+
+    // Missing or malformed origin
+    const noOrigin = await fetch(`http://127.0.0.1:${proxyPort}/api/cruise/detection`);
+    expect(noOrigin.status).toBe(400);
+    const badOrigin = await fetch(
+      `http://127.0.0.1:${proxyPort}/api/cruise/detection?origin=not-a-coord`,
+    );
+    expect(badOrigin.status).toBe(400);
+
+    // Oversized point_list
+    const hugePointList = '121.47,31.23;'.repeat(500);
+    const oversized = await fetch(
+      `http://127.0.0.1:${proxyPort}/api/cruise/detection?origin=31.23,121.47&point_list=${encodeURIComponent(hugePointList)}`,
+    );
+    expect(oversized.status).toBe(400);
+
+    // Invalid custom AK header
+    const badAk = await fetch(
+      `http://127.0.0.1:${proxyPort}/api/cruise/detection?origin=31.23,121.47`,
+      { headers: { 'X-Velora-Server-Ak': 'x'.repeat(200) } },
+    );
+    expect(badAk.status).toBe(400);
+
+    // Cross-origin Origin header rejected on proxy endpoints
+    const crossOriginCruise = await fetch(
+      `http://127.0.0.1:${proxyPort}/api/cruise/detection?origin=31.23,121.47`,
+      { headers: { Origin: 'https://evil.example' } },
+    );
+    expect(crossOriginCruise.status).toBe(403);
+
+    const crossOriginAmap = await fetch(
+      `http://127.0.0.1:${proxyPort}/_AMapService/v4/map/styles?key=TEST_AMAP_KEY_789`,
+      { headers: { Origin: 'https://evil.example' } },
+    );
+    expect(crossOriginAmap.status).toBe(403);
+
+    expect(capturedHttp).toHaveLength(0);
+  });
+
+  it('disables reserved /api/lamp/* and /ws/horizon proxies by default and returns 404 for HTTP /ws/*', async () => {
+    capturedHttp = [];
+    const defaultSec = createVeloraServer({
+      defaultServerAk: 'TEST_DEFAULT_AK_999',
+      staticDir,
+      baiduHttpBaseUrl: `http://127.0.0.1:${upstreamPort}`,
+      baiduHorizonWsUrl: `ws://127.0.0.1:${upstreamPort}/websocket`,
+    });
+    await new Promise<void>((resolve) => defaultSec.server.listen(0, '127.0.0.1', resolve));
+    const port = (defaultSec.server.address() as AddressInfo).port;
+
+    try {
+      const lampStatic = await fetch(`http://127.0.0.1:${port}/api/lamp/static`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ point_list: '[]' }),
+      });
+      expect(lampStatic.status).toBe(503);
+
+      const lampDyn = await fetch(`http://127.0.0.1:${port}/api/lamp/dynamic?links=1`);
+      expect(lampDyn.status).toBe(503);
+
+      // Plain HTTP GET to /ws/horizon returns 404 JSON instead of SPA index.html
+      const plainWs = await fetch(`http://127.0.0.1:${port}/ws/horizon`);
+      expect(plainWs.status).toBe(404);
+
+      // WebSocket upgrade to /ws/horizon is rejected with 503
+      const wsStatus = await new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/horizon`);
+        ws.on('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        ws.on('open', () => {
+          ws.close();
+          resolve(101);
+        });
+        ws.on('error', (err) => {
+          // ignore expected error after unexpected-response
+          if (!String(err).includes('Unexpected server response')) reject(err);
+        });
+      });
+      expect(wsStatus).toBe(503);
+      expect(capturedHttp).toHaveLength(0);
+    } finally {
+      await new Promise<void>((resolve) => defaultSec.server.close(() => resolve()));
+    }
+  });
+
+  it('enforces per-IP rate limits using rightmost X-Forwarded-For behind loopback proxy', async () => {
+    const limited = createVeloraServer({
+      defaultServerAk: 'TEST_DEFAULT_AK_999',
+      staticDir,
+      baiduHttpBaseUrl: `http://127.0.0.1:${upstreamPort}`,
+      cruiseRateLimitMax: 2,
+      rateLimitWindowMs: 60_000,
+    });
+    await new Promise<void>((resolve) => limited.server.listen(0, '127.0.0.1', resolve));
+    const port = (limited.server.address() as AddressInfo).port;
+
+    try {
+      // Attacker spoofs leading X-Forwarded-For, while Caddy appends the real client IP at the end
+      const r1 = await fetch(`http://127.0.0.1:${port}/api/cruise/detection?origin=31.23,121.47`, {
+        headers: { 'X-Forwarded-For': '10.0.0.1, 203.0.113.9' },
+      });
+      const r2 = await fetch(`http://127.0.0.1:${port}/api/cruise/detection?origin=31.23,121.47`, {
+        headers: { 'X-Forwarded-For': '10.0.0.2, 203.0.113.9' },
+      });
+      const r3 = await fetch(`http://127.0.0.1:${port}/api/cruise/detection?origin=31.23,121.47`, {
+        headers: { 'X-Forwarded-For': '10.0.0.3, 203.0.113.9' },
+      });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(r3.status).toBe(429);
+      expect(Number(r3.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+      // A different real client IP gets its own independent bucket
+      const rOther = await fetch(
+        `http://127.0.0.1:${port}/api/cruise/detection?origin=31.23,121.47`,
+        { headers: { 'X-Forwarded-For': '203.0.113.10' } },
+      );
+      expect(rOther.status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => limited.server.close(() => resolve()));
+    }
   });
 });

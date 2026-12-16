@@ -30,6 +30,7 @@ interface AMapMap {
     scrollWheel?: boolean;
   }): void;
   add(overlays: AMapMarker | AMapTrafficLayer): void;
+  remove?(overlays: AMapMarker | AMapTrafficLayer): void;
   on(event: string, handler: () => void): void;
   off(event: string, handler: () => void): void;
   destroy(): void;
@@ -78,6 +79,10 @@ function loadAMap(jsKey: string): Promise<AMapNamespace | null> {
   loadedAmapKey = cleanKey;
   amapLoadPromise = new Promise<AMapNamespace | null>((resolve) => {
     const timeoutId = window.setTimeout(() => {
+      if (!window.AMap) {
+        amapLoadPromise = null;
+        loadedAmapKey = '';
+      }
       resolve(window.AMap ?? null);
     }, 10_000);
 
@@ -132,6 +137,7 @@ export interface AMapViewProps {
   trafficEnabled: boolean;
   recenterKey: number;
   colors: SlmColors;
+  onLoadFailed?: () => void;
 }
 
 export function AMapView({
@@ -148,6 +154,7 @@ export function AMapView({
   trafficEnabled,
   recenterKey,
   colors,
+  onLoadFailed,
 }: AMapViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<AMapMap | null>(null);
@@ -162,6 +169,8 @@ export function AMapView({
   interactiveRef.current = interactive;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
+  const onLoadFailedRef = useRef(onLoadFailed);
+  onLoadFailedRef.current = onLoadFailed;
 
   const [sdkReady, setSdkReady] = useState(false);
   const [mapRevealed, setMapRevealed] = useState(false);
@@ -179,6 +188,9 @@ export function AMapView({
       if (cancelled) return;
       amapNsRef.current = ns;
       setSdkReady(ns !== null);
+      if (ns === null) {
+        onLoadFailedRef.current?.();
+      }
     });
     return () => {
       cancelled = true;
@@ -309,7 +321,18 @@ export function AMapView({
   useEffect(() => {
     const map = mapRef.current;
     const AMap = amapNsRef.current;
-    if (!map || !AMap || !hasPosition) return;
+    if (!map || !AMap) return;
+    if (!hasPosition) {
+      if (markerRef.current) {
+        try {
+          map.remove?.(markerRef.current);
+        } catch {
+          // Ignore marker cleanup errors
+        }
+        markerRef.current = null;
+      }
+      return;
+    }
 
     const gcj = wgs84ToGcj02(latitude, longitude);
     const lnglat: [number, number] = [gcj.lng, gcj.lat];

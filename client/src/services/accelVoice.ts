@@ -51,6 +51,7 @@ export class AccelVoicePlayer {
   private currentVoice: string = DEFAULT_ACCEL_VOICE;
   private activeSource: AudioBufferSourceNode | null = null;
   private unlockBound = false;
+  private primedSilent = false;
 
   private readonly handleFirstGesture = () => {
     this.unlock();
@@ -78,6 +79,19 @@ export class AccelVoicePlayer {
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
     }
+    // Play a 1-sample silent buffer once inside a user gesture to reliably unlock WebKit audio.
+    if (!this.primedSilent) {
+      this.primedSilent = true;
+      try {
+        const silent = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        this.primedSilent = false;
+      }
+    }
   }
 
   prepare(voiceId: string | null | undefined = DEFAULT_ACCEL_VOICE): void {
@@ -101,6 +115,7 @@ export class AccelVoicePlayer {
         return;
       }
     }
+    if (ctx.state !== 'running') return;
 
     const buf = await this.loadBuffer(url);
     if (!buf) return;
@@ -138,6 +153,7 @@ export class AccelVoicePlayer {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.primedSilent = false;
     this.bufferCache.clear();
     this.inflight.clear();
   }

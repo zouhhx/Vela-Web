@@ -47,6 +47,7 @@ interface BMapGLMap {
   setTrafficOff(): void;
   setMapStyleV2(opts: { styleId?: string; styleJson?: unknown[] }): void;
   addOverlay(overlay: BMapGLMarker): void;
+  removeOverlay?(overlay: BMapGLMarker): void;
   addEventListener(event: string, handler: () => void): void;
   removeEventListener(event: string, handler: () => void): void;
   destroy?: () => void;
@@ -146,6 +147,10 @@ function loadBMapGL(ak: string): Promise<BMapGLNamespace | null> {
   loadedAk = cleanAk;
   loadPromise = new Promise<BMapGLNamespace | null>((resolve) => {
     const timeoutId = window.setTimeout(() => {
+      if (!window.BMapGL) {
+        loadPromise = null;
+        loadedAk = '';
+      }
       resolve(window.BMapGL ?? null);
     }, 10_000);
 
@@ -195,6 +200,7 @@ export interface BaiduMapViewProps {
   trafficEnabled: boolean;
   recenterKey: number;
   colors: SlmColors;
+  onLoadFailed?: () => void;
 }
 
 export function BaiduMapView({
@@ -211,6 +217,7 @@ export function BaiduMapView({
   trafficEnabled,
   recenterKey,
   colors,
+  onLoadFailed,
 }: BaiduMapViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<BMapGLMap | null>(null);
@@ -224,6 +231,8 @@ export function BaiduMapView({
   interactiveRef.current = interactive;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
+  const onLoadFailedRef = useRef(onLoadFailed);
+  onLoadFailedRef.current = onLoadFailed;
 
   const [sdkReady, setSdkReady] = useState(false);
   const [mapRevealed, setMapRevealed] = useState(false);
@@ -242,6 +251,9 @@ export function BaiduMapView({
       if (cancelled) return;
       bmapNsRef.current = ns;
       setSdkReady(ns !== null);
+      if (ns === null) {
+        onLoadFailedRef.current?.();
+      }
     });
     return () => {
       cancelled = true;
@@ -379,7 +391,18 @@ export function BaiduMapView({
   useEffect(() => {
     const map = mapRef.current;
     const BMapGL = bmapNsRef.current;
-    if (!map || !BMapGL || !hasPosition) return;
+    if (!map || !BMapGL) return;
+    if (!hasPosition) {
+      if (markerRef.current) {
+        try {
+          map.removeOverlay?.(markerRef.current);
+        } catch {
+          // Ignore overlay cleanup errors
+        }
+        markerRef.current = null;
+      }
+      return;
+    }
 
     const bd = wgs84ToBd09(latitude, longitude);
     const pt = new BMapGL.Point(bd.lng, bd.lat);

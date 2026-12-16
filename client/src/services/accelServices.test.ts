@@ -3,8 +3,10 @@ import {
   ACCEL_DEBUG_SCENARIOS,
   accelDebugStepsFor,
 } from '../demo/accelDemoTimelines';
+import { resolveAccelGnssFix } from '../domain/accel/accelGnssAdapter';
 import type { TestRecord } from '../domain/accel/models';
 import { ZeroHundredSession, shouldSilentRearm } from '../domain/accel/zeroHundredSession';
+import { createEmptyGpsSample, type GpsSample } from '../domain/models';
 import { AccelHistoryStore } from './accelStore';
 import {
   ACCEL_VOICE_OPTIONS,
@@ -148,5 +150,99 @@ describe('AccelHistoryStore & AccelDebugTimelines end-to-end', () => {
         peakKmh: spike.session.getMaxRunSpeedKmh(),
       }),
     ).toBe(false);
+  });
+
+  it('arms 0-100 on iOS Safari when stationary coords.speed is null, blocks moving null-speed, and ignores null-speed mid-run', () => {
+    const finished: { rec: TestRecord | null } = { rec: null };
+    const session = new ZeroHundredSession({ onTestFinished: (r) => (finished.rec = r) });
+    const wall0 = 1_700_000_000_000;
+
+    const mkSample = (
+      elapsedMs: number,
+      speedKmh: number | null,
+      lat = 32.0603,
+      lng = 118.7969,
+    ): GpsSample => ({
+      ...createEmptyGpsSample(),
+      latitude: lat,
+      longitude: lng,
+      speedMps: speedKmh === null ? 0 : speedKmh / 3.6,
+      accuracyM: 6,
+      timestampMs: wall0 + elapsedMs,
+      elapsedMs,
+      hasFix: true,
+      hasAccuracy: true,
+      hasSpeed: speedKmh !== null,
+      source: 'UNKNOWN',
+    });
+
+    // Moving car with null speed (30m jump in 1s = 108 km/h) must NOT synthesize 0 m/s standstill
+    const movingRejected = resolveAccelGnssFix({
+      sample: mkSample(2_000, null, 32.0606, 118.7969),
+      sessionState: 'WAITING_STANDSTILL',
+      nowElapsedMs: 2_000,
+      nowWallMs: wall0 + 2_000,
+      previousFix: { elapsedMs: 1_000, latitude: 32.0603, longitude: 118.7969 },
+    });
+    expect(movingRejected).toBeNull();
+
+    // Stationary iPhone fixes with speed=null over 2.2s cleanly arm WAITING_LAUNCH
+    let prevFix: { elapsedMs: number; latitude: number; longitude: number } | null = null;
+    for (const t of [1_000, 2_000, 3_200]) {
+      const fix = resolveAccelGnssFix({
+        sample: mkSample(t, null),
+        sessionState: session.getState(),
+        nowElapsedMs: t,
+        nowWallMs: wall0 + t,
+        previousFix: prevFix,
+      });
+      expect(fix).not.toBeNull();
+      expect(fix!.speedMps).toBe(0);
+      prevFix = { elapsedMs: fix!.elapsedMs, latitude: fix!.latitude, longitude: fix!.longitude };
+      session.onGnssFix(fix);
+    }
+    expect(session.getState()).toBe('WAITING_LAUNCH');
+
+    // Launch with real hasSpeed=true samples -> RUNNING
+    const launchFix = resolveAccelGnssFix({
+      sample: mkSample(4_000, 18),
+      sessionState: session.getState(),
+      nowElapsedMs: 4_000,
+      nowWallMs: wall0 + 4_000,
+      previousFix: prevFix,
+    });
+    expect(launchFix).not.toBeNull();
+    session.onGnssFix(launchFix);
+    expect(session.getState()).toBe('RUNNING');
+
+    // Mid-run null speed must NEVER inject synthetic 0 km/h
+    const midRunNull = resolveAccelGnssFix({
+      sample: mkSample(4_500, null),
+      sessionState: session.getState(),
+      nowElapsedMs: 4_500,
+      nowWallMs: wall0 + 4_500,
+      previousFix: prevFix,
+    });
+    expect(midRunNull).toBeNull();
+
+    // Finish cleanly to 100 km/h
+    for (const [t, kmh] of [
+      [5_000, 45],
+      [6_000, 74],
+      [7_000, 102],
+      [8_000, 104],
+    ] as const) {
+      const f = resolveAccelGnssFix({
+        sample: mkSample(t, kmh),
+        sessionState: session.getState(),
+        nowElapsedMs: t,
+        nowWallMs: wall0 + t,
+        previousFix: prevFix,
+      });
+      expect(f).not.toBeNull();
+      session.onGnssFix(f);
+    }
+    expect(session.getState()).toBe('FINISHED');
+    expect(finished.rec?.valid).toBe(true);
   });
 });

@@ -138,6 +138,14 @@ export class GeolocationService {
     const hasBearing = rawHeading !== null && Number.isFinite(rawHeading) && rawHeading >= 0;
     const hasAccuracy = Number.isFinite(c.accuracy) && c.accuracy > 0;
 
+    const rawTimestamp = pos.timestamp;
+    const timestampMs =
+      Number.isFinite(rawTimestamp) &&
+      rawTimestamp > 0 &&
+      Math.abs(nowWall - rawTimestamp) <= 86_400_000
+        ? rawTimestamp
+        : nowWall;
+
     this.permission = 'granted';
     this.latestSample = {
       latitude: c.latitude,
@@ -145,7 +153,7 @@ export class GeolocationService {
       speedMps: hasSpeed ? rawSpeed : 0,
       bearingDeg: hasBearing ? rawHeading : 0,
       accuracyM: hasAccuracy ? c.accuracy : 0,
-      timestampMs: pos.timestamp > 0 ? pos.timestamp : nowWall,
+      timestampMs,
       elapsedMs: nowElapsed,
       hasFix: true,
       hasAccuracy,
@@ -161,6 +169,7 @@ export class GeolocationService {
   private handleError(err: GeolocationPositionError): void {
     if (err.code === err.PERMISSION_DENIED) {
       this.permission = 'denied';
+      this.clearWatch();
       this.tracker.reset();
       this.latestSample = createEmptyGpsSample();
       this.latestStatus = createEmptyLocationStatus();
@@ -173,7 +182,12 @@ export class GeolocationService {
     const nowWall = Date.now();
     const next = this.tracker.evaluate(this.latestSample, nowElapsed, nowWall);
     const prev = this.latestStatus;
+    const expiredPosition = !next.hasPosition && this.latestSample.hasFix;
+    if (expiredPosition) {
+      this.latestSample = createEmptyGpsSample();
+    }
     if (
+      expiredPosition ||
       next.tier !== prev.tier ||
       next.hasPosition !== prev.hasPosition ||
       next.cruiseData !== prev.cruiseData ||
