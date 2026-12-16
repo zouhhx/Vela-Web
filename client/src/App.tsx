@@ -37,6 +37,24 @@ const CONFIG_RETRY_DELAY_MS = 2_500;
 
 type ConfigLoadState = 'loading' | 'ready' | 'error';
 
+interface PublicServerConfig {
+  amapJsKey?: string;
+  amapConfigured?: boolean;
+  browserMapAk?: string;
+}
+
+declare global {
+  interface Window {
+    __VELORA_CONFIG__?: PublicServerConfig;
+  }
+}
+
+function readBootstrappedConfig(): PublicServerConfig | null {
+  if (typeof window === 'undefined') return null;
+  const cfg = window.__VELORA_CONFIG__;
+  return cfg && typeof cfg === 'object' ? cfg : null;
+}
+
 function useSystemDarkTheme(): boolean {
   const [dark, setDark] = useState(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return true;
@@ -59,10 +77,22 @@ export function App() {
   const [mapExpanded, setMapExpanded] = useState(false);
   const [settings, setSettings] = useState<WebAppSettings>(() => loadSettings());
   const [devUnlocked, setDevUnlocked] = useState(false);
-  const [serverAmapJsKey, setServerAmapJsKey] = useState('');
-  const [serverAmapConfigured, setServerAmapConfigured] = useState(false);
-  const [serverBrowserMapAk, setServerBrowserMapAk] = useState('');
-  const [configState, setConfigState] = useState<ConfigLoadState>('loading');
+  const bootstrappedConfig = useMemo(() => readBootstrappedConfig(), []);
+  const [serverAmapJsKey, setServerAmapJsKey] = useState(
+    () => (typeof bootstrappedConfig?.amapJsKey === 'string' ? bootstrappedConfig.amapJsKey.trim() : ''),
+  );
+  const [serverAmapConfigured, setServerAmapConfigured] = useState(
+    () => Boolean(bootstrappedConfig?.amapConfigured),
+  );
+  const [serverBrowserMapAk, setServerBrowserMapAk] = useState(
+    () =>
+      typeof bootstrappedConfig?.browserMapAk === 'string'
+        ? bootstrappedConfig.browserMapAk.trim()
+        : '',
+  );
+  const [configState, setConfigState] = useState<ConfigLoadState>(() =>
+    bootstrappedConfig ? 'ready' : 'loading',
+  );
 
   const nextIdRef = useRef(0);
   const exitTimersRef = useRef<number[]>([]);
@@ -83,6 +113,8 @@ export function App() {
   }, [isDark, colors.bg]);
 
   useEffect(() => {
+    // Production HTML already inlines window.__VELORA_CONFIG__ — skip extra /api/config RTT.
+    if (bootstrappedConfig) return;
     let cancelled = false;
     let retryTimer: number | null = null;
     let activeAbort: AbortController | null = null;
@@ -140,7 +172,7 @@ export function App() {
       if (retryTimer !== null) window.clearTimeout(retryTimer);
       activeAbort?.abort();
     };
-  }, []);
+  }, [bootstrappedConfig]);
 
   useEffect(() => {
     return () => {

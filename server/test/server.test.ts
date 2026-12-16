@@ -26,7 +26,10 @@ describe('velora-web-server same-origin proxy', () => {
 
   beforeAll(async () => {
     staticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'velora-web-static-'));
-    await fs.writeFile(path.join(staticDir, 'index.html'), '<!doctype html><h1>Velora</h1>');
+    await fs.writeFile(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><head><title>Velora</title></head><body><h1>Velora</h1></body></html>',
+    );
     await fs.writeFile(path.join(staticDir, 'manifest.webmanifest'), '{"name":"Velora"}');
     await fs.writeFile(path.join(staticDir, 'sw.js'), '// sw');
     await fs.mkdir(path.join(staticDir, 'assets'), { recursive: true });
@@ -116,6 +119,7 @@ describe('velora-web-server same-origin proxy', () => {
       `http://127.0.0.1:${proxyPort}/_AMapService/v4/map/styles?key=TEST_AMAP_KEY_789&jscode=CLIENT_FORGED`,
     );
     expect(styleResp.status).toBe(200);
+    expect(styleResp.headers.get('cache-control')).toBe('private, max-age=3600');
     expect(capturedHttp).toHaveLength(1);
     const u1 = new URL(capturedHttp[0].url, 'http://localhost');
     expect(u1.pathname).toBe('/v4/map/styles');
@@ -125,6 +129,7 @@ describe('velora-web-server same-origin proxy', () => {
       `http://127.0.0.1:${proxyPort}/_AMapService/v3/config/district?keywords=nanjing`,
     );
     expect(restResp.status).toBe(200);
+    expect(restResp.headers.get('cache-control')).toBe('no-store');
     const u2 = new URL(capturedHttp[1].url, 'http://localhost');
     expect(u2.pathname).toBe('/v3/config/district');
     expect(u2.searchParams.get('jscode')).toBe('TEST_AMAP_SECRET_XYZ');
@@ -201,10 +206,17 @@ describe('velora-web-server same-origin proxy', () => {
     expect(JSON.parse(capturedWsMessages[0]).data.ak).toBe('TEST_DEFAULT_AK_999');
   });
 
-  it('serves static files, supports SPA fallback, and blocks path traversal', async () => {
+  it('serves static files, injects public config & AMap preload into HTML without leaking secrets, and blocks path traversal', async () => {
     const indexResp = await fetch(`http://127.0.0.1:${proxyPort}/`);
     expect(indexResp.status).toBe(200);
-    expect(await indexResp.text()).toContain('Velora');
+    const indexHtml = await indexResp.text();
+    expect(indexHtml).toContain('Velora');
+    expect(indexHtml).toContain('window.__VELORA_CONFIG__=');
+    expect(indexHtml).toContain('TEST_AMAP_KEY_789');
+    expect(indexHtml).toContain('id="velora-amap-sdk"');
+    expect(indexHtml).toContain('window._AMapSecurityConfig');
+    expect(indexHtml).not.toContain('TEST_DEFAULT_AK_999');
+    expect(indexHtml).not.toContain('TEST_AMAP_SECRET_XYZ');
 
     const spaResp = await fetch(`http://127.0.0.1:${proxyPort}/accel`);
     expect(spaResp.status).toBe(200);

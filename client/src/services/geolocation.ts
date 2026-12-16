@@ -17,9 +17,13 @@ export interface GeolocationSnapshot {
 type Listener = (snapshot: GeolocationSnapshot) => void;
 
 const STATUS_TICK_MS = 500;
+const FAST_SEED_MAX_AGE_MS = 120_000;
+const FAST_SEED_TIMEOUT_MS = 4_000;
 
 /**
- * Browser Geolocation adapter with 2.5 s anti-flicker hold and visibilitychange lifecycle recovery.
+ * Browser Geolocation adapter with 2.5 s anti-flicker hold, <=120 s fast cached seed
+ * for instant map centering (aligned with Velora-AMap MultiSourceLocationSource),
+ * and visibilitychange lifecycle recovery.
  */
 export class GeolocationService {
   private readonly tracker = new LocationStatusTracker();
@@ -31,12 +35,14 @@ export class GeolocationService {
   private latestStatus: LocationStatus = createEmptyLocationStatus();
   private permission: GeolocationPermissionState = 'prompt';
   private started = false;
+  private hasLiveFix = false;
   private onResumeCallback: (() => void) | null = null;
 
   private readonly onVisibilityChange = () => {
     if (!this.started) return;
     if (document.visibilityState === 'visible') {
       // Restart watchPosition after background suspension on iOS Safari and clear stale hold.
+      this.hasLiveFix = false;
       this.tracker.reset();
       this.latestSample = createEmptyGpsSample();
       this.latestStatus = createEmptyLocationStatus();
@@ -81,6 +87,7 @@ export class GeolocationService {
   stop(): void {
     if (!this.started) return;
     this.started = false;
+    this.hasLiveFix = false;
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.clearWatch();
     if (this.tickTimer !== null) {
@@ -105,6 +112,7 @@ export class GeolocationService {
 
   private startWatch(): void {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    this.requestFastSeed();
     try {
       this.watchId = navigator.geolocation.watchPosition(
         (pos) => this.handlePosition(pos),
@@ -119,6 +127,70 @@ export class GeolocationService {
       this.permission = 'unsupported';
       this.emit();
     }
+  }
+
+  /**
+   * Parallel <=120s low-accuracy seed request so the corner map can render immediately
+   * at the real city/neighborhood without waiting for cold-start GNSS lock.
+   * Marked `isCachedSeed: true` with speed/bearing stripped so it NEVER feeds speedometer,
+   * cruise API, overspeed alerting, or 0-100 acceleration.
+   */
+  private requestFastSeed(): void {
+    if (typeof navigator === 'undefined' || !navigator.geolocation?.getCurrentPosition) return;
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => this.handleFastSeed(pos),
+        () => {
+          // Ignore seed failure; high-accuracy watchPosition remains primary
+        },
+        {
+          enableHighAccuracy: false,
+          maximumAge: FAST_SEED_MAX_AGE_MS,
+          timeout: FAST_SEED_TIMEOUT_MS,
+        },
+      );
+    } catch {
+      // Ignore unsupported getCurrentPosition errors
+    }
+  }
+
+  private handleFastSeed(pos: GeolocationPosition): void {
+    if (!this.started || this.hasLiveFix) return;
+    const c = pos.coords;
+    const nowElapsed = performance.now();
+    const nowWall = Date.now();
+    const rawTimestamp = pos.timestamp;
+    const timestampMs =
+      Number.isFinite(rawTimestamp) &&
+      rawTimestamp > 0 &&
+      Math.abs(nowWall - rawTimestamp) <= 86_400_000
+        ? rawTimestamp
+        : nowWall;
+    if (nowWall - timestampMs > FAST_SEED_MAX_AGE_MS) return;
+
+    const hasAccuracy = Number.isFinite(c.accuracy) && c.accuracy > 0;
+    const seedSample: GpsSample = {
+      latitude: c.latitude,
+      longitude: c.longitude,
+      speedMps: 0,
+      bearingDeg: 0,
+      accuracyM: hasAccuracy ? c.accuracy : 0,
+      timestampMs,
+      elapsedMs: nowElapsed,
+      hasFix: true,
+      hasAccuracy,
+      hasSpeed: false,
+      hasBearing: false,
+      source: 'UNKNOWN',
+      isMock: false,
+      isCachedSeed: true,
+    };
+    const status = this.tracker.evaluate(seedSample, nowElapsed, nowWall);
+    if (!status.hasPosition) return;
+    this.permission = 'granted';
+    this.latestSample = seedSample;
+    this.latestStatus = status;
+    this.emit();
   }
 
   private clearWatch(): void {
@@ -146,6 +218,7 @@ export class GeolocationService {
         ? rawTimestamp
         : nowWall;
 
+    this.hasLiveFix = true;
     this.permission = 'granted';
     this.latestSample = {
       latitude: c.latitude,
@@ -161,6 +234,7 @@ export class GeolocationService {
       hasBearing,
       source: 'UNKNOWN',
       isMock: false,
+      isCachedSeed: false,
     };
     this.latestStatus = this.tracker.evaluate(this.latestSample, nowElapsed, nowWall);
     this.emit();
@@ -168,6 +242,7 @@ export class GeolocationService {
 
   private handleError(err: GeolocationPositionError): void {
     if (err.code === err.PERMISSION_DENIED) {
+      this.hasLiveFix = false;
       this.permission = 'denied';
       this.clearWatch();
       this.tracker.reset();

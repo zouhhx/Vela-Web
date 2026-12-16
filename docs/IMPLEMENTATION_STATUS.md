@@ -159,3 +159,15 @@
   - **【代码确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，版本号全量统一为 `0.2.0`，全量零密钥/零 IP/零个人路径核验通过。
   - **【单测确认】**：`server/` 14/14 + `client/` 56/56，合计 **70/70 全绿**。
   - **【未验证】**：本批次加固后的公网 VPS 拉取更新、全部 iPhone Safari / 主屏幕 PWA 真机项（`WEB-V01`~`WEB-V06`）与全部实车道路项（`WEB-R01`~`WEB-R05`）一律维持【未验证】。
+
+### 3.9 首屏高德小地图冷启动并行提速（2026-12-16，对齐 `Velora-AMap` 策略）
+
+- **背景**：手机真机实测冷打开网页至右上角高德小地图显露约需 ~3s，经链路排查与对照 `Velora-AMap` 思路，确认主要耗时来自 5 段串行等待（`/api/config` RTT → 动态插高德脚本 → 硬编码南京坐标空建图 → `maximumAge: 0` 冷定位 → 二次跳坐标重拉瓦片）。
+- **实际改动**：
+  1. **服务端 HTML 内联配置与高德预加载（`server/src/server.ts`、`client/index.html`、`client/src/App.tsx`）**：托管 `index.html` 时将公开配置 `window.__VELORA_CONFIG__`（绝不含服务端 AK 或 `jscode`）、`window._AMapSecurityConfig` 与 `async` 高德 JS API 2.0 `<script id="velora-amap-sdk">` 直接内联进 `<head>`（叠加 `<link rel="preconnect" href="https://webapi.amap.com">`）；`App.tsx` 首帧同步读配置跳过 `/api/config` RTT；`/_AMapService/v4/map/` 上游缺省缓存头时补 `private, max-age=3600`。
+  2. **双路并行定位（`domain/models.ts`、`domain/locationQuality.ts`、`services/geolocation.ts`）**：`GeolocationService.start()` 在启动高精度 `watchPosition` 同时并行发起 `getCurrentPosition({ enableHighAccuracy: false, maximumAge: 120_000, timeout: 4_000 })` 系统近 2 分钟种子；种子打标 `isCachedSeed: true` 且剥离 `hasSpeed`/`hasBearing`，`LocationQuality.tierOf` 硬限最高 `APPROXIMATE`，仅放行小地图出图，严格阻断进入车速表、巡航接口、超速警示与零百加速。
+  3. **真坐标一次性建图 + 路况懒加载（`ui/components/AMapView.tsx`）**：复用服务端预载的在途 `<script>` 不重复下载；取消硬编码南京坐标空建图，改在 `sdkReady && hasInitialPos` 同时就绪时直接以真实 GCJ-02 坐标 + `16.2` 一步建图（并关闭 `showBuildingBlock`/`showIndoorMap`）；预热容器改用 `opacity: 0.001`；`AMap.TileLayer.Traffic` 延后至首次 `expanded && trafficEnabled` 时懒创建。
+- **验证状态**：
+  - **【代码确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，零密钥/零绝对路径/零真实域名与 IP 核验通过。
+  - **【单测确认】**：`server/` 14/14（新增 HTML 注入零密钥与 `/v4/map/` 缓存头断言）+ `client/` 56/56（新增 `isCachedSeed` 严格阻断车速/巡航/零百断言），合计 **70/70 全绿**。
+  - **【未验证】**：公网 VPS 拉取后的手机冷启动实测耗时、全部 iPhone Safari 真机项（`WEB-V01`~`WEB-V06`）与实车项（`WEB-R01`~`WEB-R05`）均维持【未验证】。

@@ -52,6 +52,7 @@ declare global {
       securityJsCode?: string;
     };
     __veloraAMapReady?: () => void;
+    __veloraAMapLoaded?: boolean;
   }
 }
 
@@ -63,7 +64,9 @@ function loadAMap(jsKey: string): Promise<AMapNamespace | null> {
   if (!cleanKey || typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.resolve(null);
   }
-  if (window.AMap && loadedAmapKey === cleanKey) {
+  // Immediately reuse AMap if already loaded (including via server-injected <script async> preload)
+  if (window.AMap && (loadedAmapKey === cleanKey || loadedAmapKey === '')) {
+    loadedAmapKey = cleanKey;
     return Promise.resolve(window.AMap);
   }
   if (amapLoadPromise && loadedAmapKey === cleanKey) {
@@ -76,34 +79,46 @@ function loadAMap(jsKey: string): Promise<AMapNamespace | null> {
     serviceHost: `${window.location.origin}/_AMapService`,
   };
 
+  const expectedSrc = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cleanKey)}&callback=__veloraAMapReady`;
   loadedAmapKey = cleanKey;
   amapLoadPromise = new Promise<AMapNamespace | null>((resolve) => {
-    const timeoutId = window.setTimeout(() => {
-      if (!window.AMap) {
+    let settled = false;
+    const finish = (ns: AMapNamespace | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      if (!ns) {
         amapLoadPromise = null;
         loadedAmapKey = '';
       }
-      resolve(window.AMap ?? null);
+      resolve(ns);
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      finish(window.AMap ?? null);
     }, 10_000);
 
     window.__veloraAMapReady = () => {
-      window.clearTimeout(timeoutId);
-      resolve(window.AMap ?? null);
+      finish(window.AMap ?? null);
     };
 
-    const existing = document.getElementById('velora-amap-sdk');
+    const existing = document.getElementById('velora-amap-sdk') as HTMLScriptElement | null;
+    if (existing && existing.src === expectedSrc) {
+      // Piggyback on the in-flight server-preloaded <script> without aborting or re-downloading
+      if (window.AMap) {
+        finish(window.AMap);
+        return;
+      }
+      existing.addEventListener('error', () => finish(null), { once: true });
+      return;
+    }
     if (existing) existing.remove();
 
     const script = document.createElement('script');
     script.id = 'velora-amap-sdk';
     script.async = true;
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(cleanKey)}&callback=__veloraAMapReady`;
-    script.onerror = () => {
-      window.clearTimeout(timeoutId);
-      amapLoadPromise = null;
-      loadedAmapKey = '';
-      resolve(null);
-    };
+    script.src = expectedSrc;
+    script.onerror = () => finish(null);
     document.head.appendChild(script);
   });
 
@@ -173,9 +188,30 @@ export function AMapView({
   onLoadFailedRef.current = onLoadFailed;
 
   const [sdkReady, setSdkReady] = useState(false);
+  const [hasInitialPos, setHasInitialPos] = useState(false);
   const [mapRevealed, setMapRevealed] = useState(false);
+  const initialCenterRef = useRef<{ lat: number; lng: number; rawLat: number; rawLng: number } | null>(
+    null,
+  );
+  const accentRef = useRef(colors.accent);
+  accentRef.current = colors.accent;
 
   const hasKey = jsKey.trim().length > 0;
+
+  // Latch the very first valid position so AMap.Map is constructed directly at the user's real
+  // location (never wasting a first-frame tile fetch on a hardcoded default city).
+  useEffect(() => {
+    if (!hasInitialPos && hasPosition) {
+      const gcj = wgs84ToGcj02(latitude, longitude);
+      initialCenterRef.current = {
+        lat: gcj.lat,
+        lng: gcj.lng,
+        rawLat: latitude,
+        rawLng: longitude,
+      };
+      setHasInitialPos(true);
+    }
+  }, [hasInitialPos, hasPosition, latitude, longitude]);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,17 +233,24 @@ export function AMapView({
     };
   }, [jsKey, hasKey]);
 
-  // Instantiate AMap 2.0 at full 100%x100% viewport once SDK is ready
+  // Instantiate AMap 2.0 ONCE at full 100%x100% viewport directly on the first real position
   useEffect(() => {
     const container = hostRef.current;
     const AMap = amapNsRef.current;
-    if (!sdkReady || !container || !AMap) return;
+    const seed = initialCenterRef.current;
+    if (!sdkReady || !hasInitialPos || !container || !AMap || !seed) return;
 
+    const latest = posRef.current.hasPosition
+      ? { ...wgs84ToGcj02(posRef.current.latitude, posRef.current.longitude), rawLat: posRef.current.latitude, rawLng: posRef.current.longitude }
+      : seed;
+    const initialLngLat: [number, number] = [latest.lng, latest.lat];
     const map = new AMap.Map(container, {
       viewMode: '2D',
       zoom: AMAP_DEFAULT_ZOOM,
-      center: [118.7969, 32.0603],
+      center: initialLngLat,
       mapStyle: amapStyleForTheme(darkMap),
+      showBuildingBlock: false,
+      showIndoorMap: false,
       dragEnable: false,
       zoomEnable: false,
       touchZoom: false,
@@ -220,16 +263,40 @@ export function AMapView({
       jogEnable: true,
     });
     mapRef.current = map;
-    initializedPosRef.current = false;
+    initializedPosRef.current = true;
+    lastFollowedPosRef.current = { lat: latest.rawLat, lng: latest.rawLng };
     userDetachedRef.current = false;
 
-    const traffic = new AMap.TileLayer.Traffic({
-      zIndex: 10,
-      zooms: [6, 22],
-    });
-    traffic.hide();
-    map.add(traffic);
-    trafficLayerRef.current = traffic;
+    if (posRef.current.hasPosition) {
+      const curGcj = wgs84ToGcj02(posRef.current.latitude, posRef.current.longitude);
+      const marker = new AMap.Marker({
+        position: [curGcj.lng, curGcj.lat],
+        content: buildLocationDotHtml(accentRef.current),
+        anchor: 'center',
+        zIndex: 20,
+      });
+      map.add(marker);
+      markerRef.current = marker;
+    }
+
+    let revealed = false;
+    const finishReveal = () => {
+      if (revealed) return;
+      revealed = true;
+      cleanupReveal();
+      setMapRevealed(true);
+    };
+    const revealTimerId = window.setTimeout(finishReveal, 650);
+    const cleanupReveal = () => {
+      window.clearTimeout(revealTimerId);
+      try {
+        map.off('complete', finishReveal);
+      } catch {
+        // Ignore listener cleanup errors
+      }
+    };
+    revealCleanupRef.current = cleanupReveal;
+    map.on('complete', finishReveal);
 
     const handleUserCameraChange = () => {
       if (interactiveRef.current) {
@@ -255,7 +322,7 @@ export function AMapView({
       initializedPosRef.current = false;
       setMapRevealed(false);
     };
-  }, [sdkReady]);
+  }, [sdkReady, hasInitialPos]);
 
   // Sync map style between clean light ('whitesmoke') and dark ('dark')
   useEffect(() => {
@@ -266,7 +333,7 @@ export function AMapView({
     } catch {
       // Ignore if map not initialized
     }
-  }, [darkMap, sdkReady]);
+  }, [darkMap, sdkReady, hasInitialPos]);
 
   // Sync location dot accent color on theme change
   useEffect(() => {
@@ -286,7 +353,7 @@ export function AMapView({
       doubleClickZoom: interactive,
       scrollWheel: interactive,
     });
-  }, [interactive, sdkReady]);
+  }, [interactive, sdkReady, hasInitialPos]);
 
   // Keep camera untouched during normal expand/collapse;
   // only restore center & default zoom on collapse if user manually panned/zoomed.
@@ -304,18 +371,27 @@ export function AMapView({
         map.setZoom(AMAP_DEFAULT_ZOOM, false);
       }
     }
-  }, [expanded, sdkReady]);
+  }, [expanded, sdkReady, hasInitialPos]);
 
-  // Sync traffic overlay (strictly off on home mini-map)
+  // Lazy-create & sync traffic overlay (never instantiated on collapsed cold start)
   useEffect(() => {
-    const traffic = trafficLayerRef.current;
-    if (!traffic) return;
+    const map = mapRef.current;
+    const AMap = amapNsRef.current;
+    if (!map || !AMap) return;
     if (expanded && trafficEnabled) {
-      traffic.show();
-    } else {
-      traffic.hide();
+      if (!trafficLayerRef.current) {
+        const traffic = new AMap.TileLayer.Traffic({
+          zIndex: 10,
+          zooms: [6, 22],
+        });
+        map.add(traffic);
+        trafficLayerRef.current = traffic;
+      }
+      trafficLayerRef.current.show();
+    } else if (trafficLayerRef.current) {
+      trafficLayerRef.current.hide();
     }
-  }, [expanded, trafficEnabled, sdkReady]);
+  }, [expanded, trafficEnabled, sdkReady, hasInitialPos]);
 
   // Update blue location dot & follow GPS with Android-parity deadband
   useEffect(() => {
@@ -350,34 +426,6 @@ export function AMapView({
       markerRef.current.setPosition(lnglat);
     }
 
-    if (!initializedPosRef.current) {
-      initializedPosRef.current = true;
-      lastFollowedPosRef.current = { lat: latitude, lng: longitude };
-
-      revealCleanupRef.current?.();
-      let revealed = false;
-      const finishReveal = () => {
-        if (revealed) return;
-        revealed = true;
-        cleanup();
-        setMapRevealed(true);
-      };
-      const timerId = window.setTimeout(finishReveal, 450);
-      const cleanup = () => {
-        window.clearTimeout(timerId);
-        try {
-          map.off('complete', finishReveal);
-        } catch {
-          // Ignore listener cleanup errors
-        }
-      };
-      revealCleanupRef.current = cleanup;
-
-      map.on('complete', finishReveal);
-      map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, lnglat, true);
-      return;
-    }
-
     if (follow && !userDetachedRef.current) {
       const prev = lastFollowedPosRef.current;
       const deadbandM = Math.max(20, (accuracyM || 0) * 0.8);
@@ -386,7 +434,7 @@ export function AMapView({
         map.setCenter(lnglat, false);
       }
     }
-  }, [hasPosition, latitude, longitude, follow, accuracyM, colors.accent, sdkReady]);
+  }, [hasPosition, latitude, longitude, follow, accuracyM, colors.accent, sdkReady, hasInitialPos]);
 
   // Explicit one-tap recenter
   useEffect(() => {
@@ -416,7 +464,7 @@ export function AMapView({
         style={{
           position: 'absolute',
           inset: 0,
-          opacity: mapRevealed ? 1 : 0,
+          opacity: mapRevealed ? 1 : 0.001,
           transition: 'opacity 280ms ease-out',
         }}
       />

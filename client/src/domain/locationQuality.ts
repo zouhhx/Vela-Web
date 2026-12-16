@@ -64,6 +64,7 @@ export const LocationQuality = {
       return 'NONE';
     }
     if (sample.isMock) return 'APPROXIMATE';
+    if (sample.isCachedSeed) return 'APPROXIMATE';
     if (sample.source === 'NETWORK') return 'APPROXIMATE';
     const accuracy = LocationQuality.accuracyOf(sample);
     if (accuracy === null) return 'APPROXIMATE';

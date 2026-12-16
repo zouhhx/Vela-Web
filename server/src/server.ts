@@ -454,11 +454,54 @@ async function handleLampDynamicProxy(
   }
 }
 
+function buildPublicConfig(config: Required<ServerConfig>): {
+  amapJsKey: string;
+  amapConfigured: boolean;
+  browserMapAk: string;
+  browserMapConfigured: boolean;
+} {
+  const browserMapAk = config.browserMapAk.trim();
+  const amapJsKey = config.amapJsKey.trim();
+  const amapSecurityConfigured = config.amapSecurityJsCode.trim().length > 0;
+  return {
+    amapJsKey,
+    amapConfigured: amapJsKey.length > 0 && amapSecurityConfigured,
+    browserMapAk,
+    browserMapConfigured: browserMapAk.length > 0,
+  };
+}
+
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+function injectHtmlBootstrap(html: string, config: Required<ServerConfig>): string {
+  const closeHeadIdx = html.indexOf('</head>');
+  if (closeHeadIdx < 0) return html;
+  const pub = buildPublicConfig(config);
+  const lines: string[] = [];
+  if (pub.amapConfigured) {
+    lines.push(
+      `<script>window.__VELORA_CONFIG__=${safeInlineJson(pub)};window._AMapSecurityConfig={serviceHost:location.origin+'/_AMapService'};window.__veloraAMapReady=function(){window.__veloraAMapLoaded=true;};</script>`,
+    );
+    lines.push(
+      `<script id="velora-amap-sdk" async src="https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(pub.amapJsKey)}&callback=__veloraAMapReady"></script>`,
+    );
+  } else {
+    lines.push(`<script>window.__VELORA_CONFIG__=${safeInlineJson(pub)};</script>`);
+  }
+  const snippet = lines.join('\n    ') + '\n  ';
+  return html.slice(0, closeHeadIdx) + snippet + html.slice(closeHeadIdx);
+}
+
 async function serveStatic(
   reqUrl: URL,
   req: IncomingMessage,
   res: ServerResponse,
-  staticDir: string,
+  config: Required<ServerConfig>,
 ): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -482,7 +525,7 @@ async function serveStatic(
     return;
   }
 
-  const rootResolved = path.resolve(staticDir);
+  const rootResolved = path.resolve(config.staticDir);
   const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
   let targetPath = path.resolve(rootResolved, relPath);
 
@@ -527,7 +570,11 @@ async function serveStatic(
     cacheControl = 'public, max-age=86400';
   }
 
-  const content = await fs.readFile(targetPath);
+  let content: Buffer = await fs.readFile(targetPath);
+  if (ext === '.html') {
+    const bootstrapped = injectHtmlBootstrap(content.toString('utf8'), config);
+    content = Buffer.from(bootstrapped, 'utf8');
+  }
   res.writeHead(200, {
     'Content-Type': contentType,
     'Content-Length': content.byteLength,
@@ -792,9 +839,13 @@ async function handleAmapServiceProxy(
       signal: AbortSignal.timeout(config.upstreamTimeoutMs),
     });
     const buf = Buffer.from(await upstreamResp.arrayBuffer());
+    const defaultAmapCache =
+      upstreamResp.status === 200 && upstreamUrl.pathname.startsWith('/v4/map/')
+        ? 'private, max-age=3600'
+        : 'no-store';
     res.writeHead(upstreamResp.status, {
       'Content-Type': upstreamResp.headers.get('content-type') || 'application/octet-stream',
-      'Cache-Control': upstreamResp.headers.get('cache-control') || 'no-store',
+      'Cache-Control': upstreamResp.headers.get('cache-control') || defaultAmapCache,
     });
     res.end(req.method === 'HEAD' ? undefined : buf);
   } catch (err) {
@@ -869,15 +920,7 @@ export function createVeloraServer(rawConfig: ServerConfig): {
           sendRateLimited(res, rate.retryAfterSec);
           return;
         }
-        const browserMapAk = config.browserMapAk.trim();
-        const amapJsKey = config.amapJsKey.trim();
-        const amapSecurityConfigured = config.amapSecurityJsCode.trim().length > 0;
-        sendJson(res, 200, {
-          amapJsKey,
-          amapConfigured: amapJsKey.length > 0 && amapSecurityConfigured,
-          browserMapAk,
-          browserMapConfigured: browserMapAk.length > 0,
-        });
+        sendJson(res, 200, buildPublicConfig(config));
         return;
       }
 
@@ -933,7 +976,7 @@ export function createVeloraServer(rawConfig: ServerConfig): {
         return;
       }
 
-      await serveStatic(reqUrl, req, res, config.staticDir);
+      await serveStatic(reqUrl, req, res, config);
     } catch {
       if (!res.headersSent) {
         sendJson(res, 500, { status: -1, message: 'Internal server error' });

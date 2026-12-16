@@ -253,6 +253,13 @@ describe('LocationQuality, CoordUtil, SpeedFilter & DistanceFormat', () => {
     expect(LocationQuality.ageMs(cachedFix, 20_000, 115_000)).toBe(15_000);
     expect(LocationQuality.canFeedRoadData(cachedFix, 20_000, 115_000)).toBe(false);
     expect(LocationQuality.canShowSpeed(cachedFix, 20_000, 115_000)).toBe(false);
+
+    // Fast <=120s cached seed allows map rendering (APPROXIMATE) but strictly blocks cruise data & speed
+    const fastSeed = { ...good, elapsedMs: 21_000, timestampMs: 115_000, accuracyM: 5, isCachedSeed: true };
+    expect(LocationQuality.tierOf(fastSeed, 21_000, 115_500)).toBe('APPROXIMATE');
+    expect(LocationQuality.canShowMap(fastSeed, 21_000, 115_500)).toBe(true);
+    expect(LocationQuality.canFeedRoadData(fastSeed, 21_000, 115_500)).toBe(false);
+    expect(LocationQuality.canShowSpeed(fastSeed, 21_000, 115_500)).toBe(false);
   });
 
   it('converts coordinates, computes haversine, filters speed deadband, and formats distance', () => {

@@ -93,6 +93,8 @@ export interface GpsSample {
   hasBearing: boolean;
   source?: LocationSource;
   isMock?: boolean;
+  /** True for fast <=120s system-cached seed fix used solely to render map early (never speed/cruise). */
+  isCachedSeed?: boolean;
   /** Monotonic timestamp in ms (e.g. performance.now()); 0 when unknown. */
   elapsedMs?: number;
   satelliteCount?: number;
@@ -114,6 +116,7 @@ export function createEmptyGpsSample(): GpsSample {
     hasBearing: false,
     source: 'UNKNOWN',
     isMock: false,
+    isCachedSeed: false,
     elapsedMs: 0,
   };
 }

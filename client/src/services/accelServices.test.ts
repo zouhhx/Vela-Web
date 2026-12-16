@@ -176,6 +176,16 @@ describe('AccelHistoryStore & AccelDebugTimelines end-to-end', () => {
       source: 'UNKNOWN',
     });
 
+    // Fast <=120s cached seed must NEVER arm 0-100 even when stationary
+    const seedRejected = resolveAccelGnssFix({
+      sample: { ...mkSample(1_000, null), isCachedSeed: true },
+      sessionState: 'WAITING_STANDSTILL',
+      nowElapsedMs: 1_000,
+      nowWallMs: wall0 + 1_000,
+      previousFix: null,
+    });
+    expect(seedRejected).toBeNull();
+
     // Moving car with null speed (30m jump in 1s = 108 km/h) must NOT synthesize 0 m/s standstill
     const movingRejected = resolveAccelGnssFix({
       sample: mkSample(2_000, null, 32.0606, 118.7969),
