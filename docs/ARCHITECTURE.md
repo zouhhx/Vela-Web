@@ -1,7 +1,7 @@
 # ARCHITECTURE.md — Velora Web 技术架构
 
-> 状态：**【v0.2.0 / M4 收尾基线，与源码同步】**（2026-12-15）。
-> **注意**：本文已随 M1–M4 全部源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
+> 状态：**【v0.2.0 / M4 收尾与红队加固基线，与源码同步】**（2026-12-16，`9de1dbf`）。
+> **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
 ---
@@ -14,13 +14,13 @@ iPhone Safari / 主屏幕 PWA (HTTPS 域名)
   ▼ (443 HTTPS + WSS, Caddy 自动 TLS 反代)
 server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
   ├─ 静态文件托管 (client/dist: HTML/JS/CSS/manifest/SW/离线 WAV)
-  ├─ GET  /api/cruise/detection  ──► https://api.map.baidu.com/api_cruise/v1/detection
-  ├─ GET  /api/cruise/refresh    ──► https://api.map.baidu.com/api_cruise/v1/refresh
-  ├─ POST /api/lamp/static       ──► 百度 static_lamp_search（预留，换新 AK 自动生效）
-  ├─ GET  /api/lamp/dynamic      ──► 百度 dynamic_lamp_search（预留，换新 AK 自动生效）
-  ├─ WS   /ws/horizon            ──► wss://api.map.baidu.com/websocket（预留，服务端注入 AK）
-  ├─ GET  /_AMapService/*        ──► 高德 webapi/fmap01/restapi（服务端注入 AMAP_SECURITY_JS_CODE，不暴露浏览器）
-  ├─ GET  /api/config            ──► 下发高德 Web Key / 可选百度浏览器端 AK（no-store，不含任何密钥）
+  ├─ GET  /api/cruise/detection  ──► https://api.map.baidu.com/api_cruise/v1/detection（参数校验 + 同源检查 + 按 IP 限流）
+  ├─ GET  /api/cruise/refresh    ──► https://api.map.baidu.com/api_cruise/v1/refresh（参数校验 + 同源检查 + 按 IP 限流）
+  ├─ POST /api/lamp/static       ──► 百度 static_lamp_search（预留，默认 ENABLE_RESERVED_PROXIES=false 返回 503）
+  ├─ GET  /api/lamp/dynamic      ──► 百度 dynamic_lamp_search（预留，默认 ENABLE_RESERVED_PROXIES=false 返回 503）
+  ├─ WS   /ws/horizon            ──► wss://api.map.baidu.com/websocket（预留，默认关闭；开启后限连接数与 16 KB 帧上限）
+  ├─ GET  /_AMapService/*        ──► 高德白名单路径（/v4/map/、/v3/vectormap、/v3/config/、/v3/traffic/；防 SSRF + 服务端注入 jscode + 按 IP 限流）
+  ├─ GET  /api/config            ──► 下发浏览器端公开 Key（高德 JS Key / 可选百度浏览器端 AK；no-store，绝不含服务端 AK 或 jscode）
   └─ GET  /api/health            ──► 进程存活与是否已配置默认服务端 AK（脱敏布尔值）
 ```
 
@@ -52,24 +52,24 @@ Velora-Web/
 │       │   ├── serviceFailurePolicy.ts / overspeedDetector.ts / intervalEngine.ts / intervalTracker.ts
 │       │   ├── passedCameraTracker.ts / trafficLightResolver.ts / roadDataMerger.ts
 │       │   ├── cruiseRequestPolicy.ts / cruiseUiState.ts / baiduMappers.ts
-│       │   └── accel/           # models / performanceCalculator / zeroHundredSession / accelSpeedFilter / accelMilestoneTracker / accelHistoryFormatter / accelAssistPolicy
+│       │   └── accel/           # models / performanceCalculator / zeroHundredSession / accelSpeedFilter / accelMilestoneTracker / accelHistoryFormatter / accelAssistPolicy / accelGnssAdapter
 │       ├── services/            # 浏览器/网络适配层
-│       │   ├── geolocation.ts   # watchPosition + 2.5s hold + visibilitychange 恢复
+│       │   ├── geolocation.ts   # watchPosition + 2.5s hold + 双时钟新鲜度 + 失锁清样 + visibilitychange 恢复
 │       │   ├── wakeLock.ts      # Screen Wake Lock 前台自动申请与续锁
-│       │   ├── cruiseProvider.ts# 同域 /api/cruise/* HTTP 巡航（WS/Lamp 暂未启用）
-│       │   ├── accelVoice.ts    # Web Audio 离线 WAV 预解码 + 首次点击静默解锁（默认冰糖）
+│       │   ├── cruiseProvider.ts# 同域 /api/cruise/* HTTP 巡航（12s 超时 + tick 去重 + 重置复位 IDLE；WS/Lamp 暂未启用）
+│       │   ├── accelVoice.ts    # Web Audio 离线 WAV 预解码 + App 根部手势/静音帧预解锁（默认冰糖）
 │       │   ├── accelSensor.ts   # DeviceMotionEvent（仅点击开关时申请 iOS 权限）
 │       │   ├── accelStore.ts    # localStorage 零百历史记录持久化
 │       │   ├── externalNav.ts   # 「去导航」跨平台外跳（iOS Apple/高德/百度；Android geo:/高德/百度）
 │       │   └── settingsStore.ts # localStorage 设置与可选 AK 覆盖持久化
 │       ├── demo/                # 隐藏 7 连点模拟剧本（cruiseDemoScenario / accelDemoTimelines）
-│       └── ui/                  # 复刻 Android 设计系统（含 GPU 切页堆栈、纯 GPU SevereEdgeGlow、AMapView / BaiduMapView / MapBackdrop / MapTransitionLayer）
+│       └── ui/                  # 复刻 Android 设计系统（含 GPU 切页堆栈、纯 GPU SevereEdgeGlow、AMapView / BaiduMapView / MapBackdrop / MapTransitionLayer 逐级回退）
 └── server/                      # 极薄 Node.js + TypeScript 同域托管与代理
-    ├── .env.example             # 仅模板（BAIDU_SERVER_AK / AMAP_JS_KEY / AMAP_SECURITY_JS_CODE / BAIDU_BROWSER_AK / HOST / PORT），真实 .env gitignored
+    ├── .env.example             # 仅模板（BAIDU_SERVER_AK / AMAP_JS_KEY / AMAP_SECURITY_JS_CODE / BAIDU_BROWSER_AK / ENABLE_RESERVED_PROXIES / HOST / PORT），真实 .env gitignored
     ├── src/
-    │   ├── server.ts            # 静态托管（分层缓存 + 路径穿越 403）+ 百度 HTTP/WS 代理 + 高德 /_AMapService/* 代理 + /api/config + 脱敏健康检查
+    │   ├── server.ts            # 静态托管（分层缓存 + 路径穿越 403）+ 防 SSRF 高德代理 + 百度代理 + 限流/同源/参数校验 + 预留端点开关 + 脱敏健康检查
     │   └── index.ts             # 单进程启动入口
-    └── test/server.test.ts      # 10 项代理、WS 注入、高德安全密钥注入、配置下发、缓存头与安全单测
+    └── test/server.test.ts      # 14 项代理、SSRF/白名单、参数/跨站校验、限流、预留端点开关、缓存头与安全单测
 ```
 
 ---

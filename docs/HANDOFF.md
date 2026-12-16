@@ -8,7 +8,7 @@
 
 ## 1. 一句话现状
 
-Web 端（面向 iPhone Safari / 主屏幕 PWA，兼顾 Android 浏览器）已完成 **M0–M4 全部代码、部署模板（Caddy + Node.js systemd）、公网 HTTPS 正式上线及 Android Chrome 实测打磨**：包含极简巡航仪表、纯 GPU `SevereEdgeGlow` 红光、高德 JS API 2.0 高分屏底图（同域 `/_AMapService/*` 服务端注入 `jscode`，保留百度 `BMapGL` 回退）、统一相机高度（`16.2`）零空白全屏纯 CSS 合成线程展开大地图 + 「去导航」原生外跳、零百加速与 5 套离线 WAV 语音（默认「冰糖」）、完整设置与密钥页、隐藏 7 连点模拟模式及 PWA 封装。`server/`（10/10）与 `client/`（51/51）合计 **61 项单测全绿**；**因目前无 iOS 设备且近期无车，iPhone Safari / 主屏幕 PWA 真机项与全部实车道路验证项（`WEB-R01`~`WEB-R05`）均严格维持【未验证】**。
+Web 端（面向 iPhone Safari / 主屏幕 PWA，兼顾 Android 浏览器）已完成 **M0–M4 全部代码、部署模板（Caddy + Node.js systemd）、公网 HTTPS 正式上线、Android Chrome 实测打磨及红队审计加固（`9de1dbf`）**：包含极简巡航仪表（区间测速 `>500m` 显示「区间测速」、`≤500m` 切「区间测速结束」）、纯 GPU `SevereEdgeGlow` 红光、高德 JS API 2.0 高分屏底图（同域 `/_AMapService/*` 严格路径白名单 + 防 SSRF 代理注入 `jscode`，保留百度 `BMapGL` 与几何 `MapBackdrop` 逐级回退）、统一相机高度（`16.2`）零空白全屏纯 CSS 合成线程展开大地图 + 「去导航」原生外跳、零百加速（支持 iOS 静止 `speed === null` 待命、App 根部 `AudioContext` 预解锁、5 套离线 WAV 默认「冰糖」）、完整设置与密钥页、隐藏 7 连点模拟模式、PWA 封装及服务端公网防刷限流（`ENABLE_RESERVED_PROXIES=false` 默认关闭未启用端点）。`server/`（14/14）与 `client/`（56/56）合计 **70 项单测全绿**；**因目前无 iOS 设备且近期无车，iPhone Safari / 主屏幕 PWA 真机项与全部实车道路验证项（`WEB-R01`~`WEB-R05`）均严格维持【未验证】**。
 
 ---
 
@@ -16,12 +16,12 @@ Web 端（面向 iPhone Safari / 主屏幕 PWA，兼顾 Android 浏览器）已�
 
 | 项 | 值 |
 |---|---|
-| 所属仓库 / 分支 | 独立本地 Git 仓库 `Velora-Web/`（`main` 分支，拆仓前原合并仓最后提交为 `fdd40e7`，待关联独立远端仓库）；与 `Velora-Baidu/`、`Velora-AMap/` 平级隔离 |
+| 所属仓库 / 分支 | 独立 Git 仓库 `Velora-Web/`（`main` 分支，远端 `origin` = `https://github.com/zouhhx/Velora-Web.git`；核心加固提交 `9de1dbf`，拆仓前原合并仓最后提交为 `fdd40e7`）；与 `Velora-Baidu/`、`Velora-AMap/` 平级隔离 |
 | Web 根目录 | `<工作区>/Velora-Web/`（已含 `docs/`、`deploy/`、`server/`、`client/`、`.gitignore`） |
-| 当前功能范围 | 巡航限速仪表 + 右上角羽化小地图/纯 CSS 合成展开大地图（高德 JS API 2.0 优先、百度 `BMapGL` 回退、无 Key 降级 `MapBackdrop` + 「去导航」一键拉起系统/高德/百度/Apple 地图）+ 零百加速（含复用 Android 10 个预制离线 WAV，默认冰糖）+ 极简设置与密钥页 + 隐藏 7 连点模拟模式 + PWA 封装；**不含内置网页实时导航、不含超速提示音** |
-| 联网通道现状（已确认） | 服务端已落地 `/api/health`、`/api/config`（下发高德 Web Key / 可选百度浏览器 AK，绝不暴露安全密钥）、`/_AMapService/*`（服务端注入 `jscode`）、`/api/cruise/detection|refresh` 及预留 `/api/lamp/static|dynamic`、`/ws/horizon`；前端巡航仅启用纯 HTTP 巡航，底图优先走高德 JS API 2.0 |
-| 关键优化已落地 | ① Canvas/弹簧动画组件按需启停 rAF；② `SevereEdgeGlow` 纯 GPU `opacity` 呼吸；③ 地图展开改用静态双羽化层 + 纯 CSS 合成线程 `transition`（零每帧 JS rAF 与 `mask-image` 重绘）+ `touch-action: none`；④ 稳定 key 的 GPU 推入/弹出切页堆栈；⑤ `SpeedGauge` 横杠→车速平滑过渡；⑥ 静态缓存分层 |
-| 验证状态 | 【代码确认】`server/` 与 `client/` `typecheck` + `build` 零错误，版本号已统一至 `0.2.0`，全量零密钥/零 IP/零个人路径/目录隔离核验通过；【单测确认】61/61 绿（server 10 + client 51）；【公网部署确认】Linux VPS + systemd + Caddy 自动 HTTPS 跑通 `/api/health`、`/api/config` 与 `/_AMapService/*`；【Android Chrome 真机实测确认】高德 2.0 清晰度/颜值达标、小地图与大地图比例尺一致、首次展开零空白、贴屏拖动 120Hz、纯 CSS 展开过渡略有改善但离手受 Android LTPO/ROM 刷新率策略限制（`WEB-B13`）；【未验证】iPhone Safari/PWA 真机全部项与实车路测（`WEB-R01`~`WEB-R05`）均未验证 |
+| 当前功能范围 | 巡航限速仪表 + 右上角羽化小地图/纯 CSS 合成展开大地图（高德 JS API 2.0 优先、百度 `BMapGL` 与几何 `MapBackdrop` 失败自动回退 + 「去导航」一键拉起系统/高德/百度/Apple 地图）+ 零百加速（含 iOS 静止 `speed===null` 待命、5 套预制离线 WAV 默认冰糖）+ 极简设置与密钥页 + 隐藏 7 连点模拟模式 + PWA 封装；**不含内置网页实时导航、不含超速提示音** |
+| 联网通道现状（已确认） | 服务端已落地 `/api/health`、`/api/config`（下发高德 Web Key / 可选百度浏览器 AK，绝不暴露服务端 AK 或安全密钥）、`/_AMapService/*`（严格路径白名单 + 防 SSRF + 服务端注入 `jscode`）、`/api/cruise/detection|refresh`（参数校验 + 同源防护 + 按 IP 限流）及默认关闭的预留 `/api/lamp/*`、`/ws/horizon`（`ENABLE_RESERVED_PROXIES=false`）；前端巡航仅启用纯 HTTP 巡航（12s 客户端超时），底图优先走高德 JS API 2.0 |
+| 关键优化已落地 | ① Canvas/弹簧动画按需启停 rAF；② `SevereEdgeGlow` 纯 GPU `opacity` 呼吸；③ 地图静态双羽化层 + 纯 CSS 合成线程 `transition` + `/api/config` 加载态零底纹闪烁 + SDK 失败自动回退；④ 稳定 key GPU 推入/弹出切页堆栈；⑤ `SpeedGauge` 横杠→车速平滑过渡与竖屏安全区防重叠几何；⑥ `LocationQuality.ageMs` 双时钟防缓存旧点与失锁清蓝点；⑦ 根部 `AudioContext` 手势预解锁与 iOS 静止 `speed===null` 零百待命；⑧ 服务端 SSRF/限流/预留端点收敛 |
+| 验证状态 | 【代码确认】`server/` 与 `client/` `typecheck` + `build` 零错误，版本号已统一至 `0.2.0`，全量零密钥/零 IP/零个人路径/目录隔离核验通过；【单测确认】**70/70 全绿**（server 14 + client 56）；【公网部署确认】Linux VPS + systemd + Caddy 自动 HTTPS 跑通 `/api/health`、`/api/config` 与 `/_AMapService/*`（`9de1dbf` 加固版待同步拉取至 VPS）；【Android Chrome 真机实测确认】高德 2.0 清晰度/颜值达标、小地图与大地图比例尺一致、首次展开零空白、贴屏拖动 120Hz、离手帧率受 Android LTPO/ROM 策略限制（`WEB-B13`）；【未验证】iPhone Safari/PWA 真机全部项（`WEB-V01`~`WEB-V06`）与实车路测（`WEB-R01`~`WEB-R05`）均未验证 |
 
 ---
 

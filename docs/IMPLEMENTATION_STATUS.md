@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Velora Web 里程碑计划与实施记录
 
-> 基线：**v0.2.0 / M4 收尾基线（2026-12-15）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
+> 基线：**v0.2.0 / M4 收尾与红队加固基线（2026-12-16）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -19,7 +19,7 @@
 | **M1** | 搭建 `server/` 同域薄代理 + `client/` 骨架 + 1:1 移植全部 Android 核心纯逻辑（含零百状态机）与 Vitest 全量单测 | `npm test` 全部绿；`server/` 本地代理冒烟通过；不改动任何 Android 目录 | ✅ **代码与单测完成（真机/实车【未验证】）** |
 | **M2** | 实现极简巡航主界面（160 km/h 物理弹簧 `SpeedGauge`、动态 `LimitSign`、电子眼/区间/红绿灯胶囊、全屏 `SevereEdgeGlow`）+ Safari 定位/Wake Lock + 隐藏 7 连点巡航 10 段模拟模式 | 桌面与 iPhone Safari 模拟验收 UI/动效/红光/深浅色通过 | ✅ **代码/单测与桌面模拟完成（iPhone 真机与实车【未验证】）** |
 | **M3** | 实现零百加速页（自动待命、60 刻度表盘、5 音色离线 WAV 语音默认冰糖、历史展开与单删二次确认、可选加速度计辅助、零百模拟面板）+ 极简设置页 + PWA 封装（manifest / SW / 安全区） | Vitest 绿；iPhone 主屏幕 PWA 离线试听与模拟剧本通过 | ✅ **代码/单测与桌面模拟完成（iPhone 真机与实车【未验证】）** |
-| **M4** | 补齐 `deploy/` 轻量部署模板（仅 Caddy + Node.js systemd），完成零密钥/目录隔离核验、公网 HTTPS 上线、高德 2.0 地图与切页动效打磨、手机真机初验及独立仓 `Velora-Web/` `v0.2.0` 收口 | 公网 HTTPS 可访问、61 项单测与零密钥核验通过、手机真机验证完成；iPhone Safari 与实车项按实标注 | ✅ **公网部署、Android Chrome 实测与独立仓收口（iPhone Safari 与实车【未验证】）** |
+| **M4** | 补齐 `deploy/` 轻量部署模板（仅 Caddy + Node.js systemd），完成零密钥/目录隔离核验、公网 HTTPS 上线、高德 2.0 地图与切页动效打磨、手机真机初验、独立仓 `Velora-Web/` `v0.2.0` 收口及红队审计安全/Safari 加固（`9de1dbf`） | 公网 HTTPS 可访问、70 项单测与零密钥核验通过、手机真机验证完成；iPhone Safari 与实车项按实标注 | ✅ **公网部署、独立仓推送与红队加固完成（iPhone Safari 与实车【未验证】）** |
 
 ---
 
@@ -138,3 +138,24 @@
   - **【公网部署确认】**：公网 Ubuntu VPS（Node.js systemd + Caddy 自动 TLS）跑通 `/api/health`、`/api/config` 与 `/_AMapService/*` 代理。
   - **【Android Chrome 真机实测确认】**：用户真机确认高德 2.0 清晰度与视觉观感明显优于百度且达标、小地图与大地图比例尺/层级一致、首次展开零空白、贴屏拖动流畅 120Hz；纯 CSS 合成线程改造后离手展开略有改善但变化不明显，确认受 Android LTPO / ROM 离手刷新率调度硬边界限制（`WEB-B13`）。
   - **【未验证】**：iPhone Safari / 主屏幕 PWA 全量真机验收（当前无 iOS 设备）、零百离线语音/断网 PWA/常亮完整真机流程，以及全部实车道路测试（`WEB-R01`~`WEB-R05`）一律维持【未验证】。
+
+### 3.8 独立仓收口与红队审计安全 / Safari 加固（2026-12-15 ~ 2026-12-16，`e3c7752` → `9de1dbf`）
+
+- **背景**：工作区重组将原 `SpeedLimitMeter/web/` 独立为平级目录 `Velora-Web/`，版本统一至 `0.2.0` 并建立独立 Git 仓库（`e3c7752`）；随后结合外部红队审计并经源码逐条核实，在保持「公网无口令、打开即用」的前提下，集中修复公网代理安全漏洞、iPhone Safari / 移动端真实使用盲区及区间胶囊跨端文案漂移（`9de1dbf`）。
+- **实际改动**：
+  1. **服务端公网安全防护（`server/src/server.ts`、`index.ts`、`.env.example`、`test/server.test.ts`）**：
+     - 根治 `/_AMapService/*` 协议相对路径（`//外部主机`）SSRF 与 `jscode` 外泄，限制白名单前缀（`/v4/map/`、`/v3/vectormap`、`/v3/config/`、`/v3/traffic/`）、二次校验 `origin`/`pathname` 并禁用上游自动跳转（`redirect: 'manual'`）；
+     - 新增有界内存按 IP 限流（读取回环 Caddy 最末 `X-Forwarded-For` 防伪造头）、显式跨站 `Origin`/`Referer` 拦截（403）及 `/api/cruise/*` 参数长度/格式校验；
+     - 新增 `ENABLE_RESERVED_PROXIES`（默认 `false`）关闭未启用的 `/api/lamp/*` 与 `/ws/horizon` 公网暴露，普通 HTTP 访问 `/ws/*` 返回 `404`；预留开启态补齐 WS 连接上限（16 总 / 2 单 IP）与 16 KB `maxPayload`。
+  2. **iPhone Safari 与移动端盲区修复（`client/src/`）**：
+     - 新增 `domain/accel/accelGnssAdapter.ts`：仅在静止待命态（`WAITING_STANDSTILL`/`WAITING_LAUNCH`）且 `GOOD` 定位新鲜 + 位移低速（`≤2.5 m/s`）时，为 iOS 静止 `coords.speed === null` 合成 `0 m/s` 静止基准，`RUNNING` 阶段仍严格要求真实 `hasSpeed`；
+     - `CruiseContent` + `CruiseLayoutMetrics.computePortraitCruiseGeometry` 扣除 `env(safe-area-inset-*)` 内框尺寸，消除 iPhone 刘海/Home 条下底部胶囊与固定表盘重叠；
+     - `LocationQuality.ageMs` 改取 `Math.max(elapsedAge, wallAge)` 捕获 Safari 缓发旧点；`GeolocationService` 在拒权时 `clearWatch()`、过期时清 `latestSample`；`MapTransitionLayer` 改用 `cruiseState.hasPosition` 且 `AMapView`/`BaiduMapView` 失锁显式移除蓝点；
+     - `/api/config` 增加 8s 超时、1 次自动重试与 `loading/ready/error` 三态（加载期无 `MapBackdrop` 闪烁，数据服务页显示「检查中」），SDK 失败通过 `onLoadFailed` 自动回退（高德 → 百度 → `MapBackdrop`）；
+     - `AccelVoicePlayer` 提升至 `App` 根部并在点击「零百加速」的同步手势中预解锁 `AudioContext`（含 1 帧静音预热）；
+     - `WebCruiseProvider` 增加 12s 客户端 fetch 超时（`/api/health` 8s）、tick 同点去重及 `resetSession()` 复位 `ACTIVE`/`CONNECTING` → `IDLE`。
+  3. **跨端区间文案对齐（`cruiseUiState.ts`、`cruiseDemoScenario.ts`）**：抽出 `INTERVAL_ENDING_THRESHOLD_M = 500` 与 `intervalInsideLabel`，`INSIDE` 剩余 `>500m` 显示「区间测速」、`≤500m` 切「区间测速结束」。
+- **验证状态**：
+  - **【代码确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，版本号全量统一为 `0.2.0`，全量零密钥/零 IP/零个人路径核验通过。
+  - **【单测确认】**：`server/` 14/14 + `client/` 56/56，合计 **70/70 全绿**。
+  - **【未验证】**：本批次加固后的公网 VPS 拉取更新、全部 iPhone Safari / 主屏幕 PWA 真机项（`WEB-V01`~`WEB-V06`）与全部实车道路项（`WEB-R01`~`WEB-R05`）一律维持【未验证】。
