@@ -1,4 +1,4 @@
-# HANDOFF.md — Velora Web 开发交接基线（v0.2.0 / M4 收尾基线）
+# HANDOFF.md — Vela Web 开发交接基线（v0.2.0 / M4 收尾基线）
 
 > 阶段：**v0.2.0（M0–M4 已全部落地并完成公网 HTTPS 上线与 Android Chrome 实测收尾；iPhone Safari 真机与实车路测均【未验证】）**；对标 Android 基线：**v3.1.1 / versionCode 40（commit `91d5912`）**。
 > 目录边界：Web 端文档与代码全部位于 `<工作区>/Velora-Web/`（含独立 `.gitignore`）；**严禁改动任何 Android 目录结构与文件**（`Velora-Baidu/`、`Velora-AMap/`）。
@@ -16,7 +16,7 @@ Web 端（面向 iPhone Safari / 主屏幕 PWA，兼顾 Android 浏览器）已�
 
 | 项 | 值 |
 |---|---|
-| 所属仓库 / 分支 | 独立 Git 仓库 `Velora-Web/`（`main` 分支，远端 `origin` = `https://github.com/zouhhx/Velora-Web.git`；核心加固提交 `9de1dbf`，拆仓前原合并仓最后提交为 `fdd40e7`）；与 `Velora-Baidu/`、`Velora-AMap/` 平级隔离 |
+| 所属仓库 / 分支 | 独立 Git 仓库 `Vela-Web`（本地目录 `<工作区>/Velora-Web/`，`main` 分支，远端 `origin` = `https://github.com/zouhhx/Vela-Web.git`；已完成 `9de1dbf` 安全/Safari 加固、`a10c1bc` 首屏并行提速与 Vela 品牌/仪表弧 2.0 新图标落地）；与 `Velora-Baidu/`、`Velora-AMap/` 平级隔离 |
 | Web 根目录 | `<工作区>/Velora-Web/`（已含 `docs/`、`deploy/`、`server/`、`client/`、`.gitignore`） |
 | 当前功能范围 | 巡航限速仪表 + 右上角羽化小地图/纯 CSS 合成展开大地图（高德 JS API 2.0 优先、百度 `BMapGL` 与几何 `MapBackdrop` 失败自动回退 + 「去导航」一键拉起系统/高德/百度/Apple 地图）+ 零百加速（含 iOS 静止 `speed===null` 待命、5 套预制离线 WAV 默认冰糖）+ 极简设置与密钥页 + 隐藏 7 连点模拟模式 + PWA 封装；**不含内置网页实时导航、不含超速提示音** |
 | 联网通道现状（已确认） | 服务端已落地 `/api/health`、`/api/config`（下发高德 Web Key / 可选百度浏览器 AK，绝不暴露服务端 AK 或安全密钥）、`/_AMapService/*`（严格路径白名单 + 防 SSRF + 服务端注入 `jscode`）、`/api/cruise/detection|refresh`（参数校验 + 同源防护 + 按 IP 限流）及默认关闭的预留 `/api/lamp/*`、`/ws/horizon`（`ENABLE_RESERVED_PROXIES=false`）；前端巡航仅启用纯 HTTP 巡航（12s 客户端超时），底图优先走高德 JS API 2.0 |

@@ -1,25 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="512" height="512">
   <defs>
-    <linearGradient id="g" x1="120" y1="380" x2="392" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0A84FF" />
-      <stop offset="100%" stop-color="#64D2FF" />
+    <linearGradient id="vela-arc-grad" gradientUnits="userSpaceOnUse" x1="30" y1="32" x2="78" y2="74">
+      <stop offset="0%" stop-color="#1E5BFF" />
+      <stop offset="100%" stop-color="#3B82FF" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" fill="#000000" />
+  <rect x="18" y="18" width="72" height="72" fill="#FFFFFF" />
   <path
-    d="M 366.3 366.3 A 156 156 0 1 1 366.3 145.7"
+    d="M38.022,71.386 A21.500,21.500 0 1 1 69.978,71.386"
     fill="none"
-    stroke="#1F1F21"
-    stroke-width="26"
-    stroke-linecap="round"
-    transform="rotate(90 256 256)"
-  />
-  <path
-    d="M 145.7 366.3 A 156 156 0 1 1 384 166"
-    fill="none"
-    stroke="url(#g)"
-    stroke-width="26"
+    stroke="#E8ECF4"
+    stroke-width="5.6"
     stroke-linecap="round"
   />
-  <circle cx="256" cy="256" r="14" fill="#FFFFFF" />
+  <path
+    d="M38.022,71.386 A21.500,21.500 0 1 1 72.620,46.250"
+    fill="none"
+    stroke="url(#vela-arc-grad)"
+    stroke-width="5.6"
+    stroke-linecap="round"
+  />
+  <circle cx="54" cy="57" r="4.2" fill="url(#vela-arc-grad)" />
 </svg>

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'velora-web-v2';
+const CACHE_NAME = 'velora-web-v3';
 
 const PRECACHE_URLS = [
   '/',

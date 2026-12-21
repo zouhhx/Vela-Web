@@ -1,6 +1,6 @@
-# IMPLEMENTATION_STATUS.md — Velora Web 里程碑计划与实施记录
+# IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.2.0 / M4 收尾与红队加固基线（2026-12-16）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
+> 基线：**v0.2.0 / Vela 品牌与首屏提速基线（2026-12-21）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -171,3 +171,16 @@
   - **【代码确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，零密钥/零绝对路径/零真实域名与 IP 核验通过。
   - **【单测确认】**：`server/` 14/14（新增 HTML 注入零密钥与 `/v4/map/` 缓存头断言）+ `client/` 56/56（新增 `isCachedSeed` 严格阻断车速/巡航/零百断言），合计 **70/70 全绿**。
   - **【未验证】**：公网 VPS 拉取后的手机冷启动实测耗时、全部 iPhone Safari 真机项（`WEB-V01`~`WEB-V06`）与实车项（`WEB-R01`~`WEB-R05`）均维持【未验证】。
+
+### 3.10 产品更名 Vela 与仪表弧 2.0 新图标落地（2026-12-21）
+
+- **背景**：三端统一由 Velora 更名为 **Vela**（GitHub 仓已更名为 `github.com/zouhhx/Vela-Web`），同步替换新图标（D · 仪表弧 2.0，纯白 `#FFFFFF` 底 + 电光蓝 `#1E5BFF → #3B82FF`）。
+- **实际改动**：
+  1. 替换 `client/public/icons/icon.svg` 为仪表弧 2.0 精确矢量规格，并同源生成不透明白底 `icon-512.png`（512×512）、`icon-192.png`（192×192）、`apple-touch-icon.png`（180×180）；
+  2. 升级 `client/public/sw.js` `CACHE_NAME` 至 `velora-web-v3` 以强制刷新客户端旧缓存图标（保留既有缓存策略）；
+  3. 同步 `client/index.html`（`<title>` 与 `apple-mobile-web-app-title`）、`client/public/manifest.webmanifest`（`name`/`short_name`，保留 `#000000` 背景与主题色）、`client/src/ui/screens/SettingsScreen.tsx`（展示名 `Vela` 与 `github.com/zouhhx/Vela-Web`）及 `docs/` 现行热文档；
+  4. 严格保留所有内部存储键（`velora_web_settings_v1`、`velora_web_accel_records_v1`）、请求头（`X-Velora-Server-Ak`）、`window.__VELORA_CONFIG__`、`externalNav.ts` 及 `deploy/` 既有 VPS 路径与 systemd 服务名不变。
+- **验证状态**：
+  - **【代码与资产确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，3 张 PNG 尺寸与 24-bit 不透明白底核验通过；
+  - **【单测确认】**：`server/` 14/14 + `client/` 56/56，合计 **70/70 全绿**；
+  - **【未验证】**：真机浏览器与 iOS/Android 主屏幕 PWA 安装后的新图标与名称观感【未验证】。

@@ -1,6 +1,6 @@
-# ARCHITECTURE.md — Velora Web 技术架构
+# ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.2.0 / M4 收尾与红队加固基线，与源码同步】**（2026-12-16，`9de1dbf`）。
+> 状态：**【v0.2.0 / Vela 品牌与首屏提速基线，与源码同步】**（2026-12-21）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 

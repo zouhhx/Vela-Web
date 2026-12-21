@@ -14,8 +14,8 @@ import {
 } from '../components/SlmControls';
 import type { SlmColors } from '../theme/tokens';
 
-const GITHUB_URL = 'https://github.com/zouhhx/Velora';
-const GITHUB_LABEL = 'github.com/zouhhx/Velora';
+const GITHUB_URL = 'https://github.com/zouhhx/Vela-Web';
+const GITHUB_LABEL = 'github.com/zouhhx/Vela-Web';
 const APP_VERSION = 'v0.2.0';
 const DEV_TAP_THRESHOLD = 7;
 const DEV_TAP_WINDOW_MS = 3_000;
@@ -231,7 +231,7 @@ export function SettingsScreen({
               justifyContent: 'space-between',
             }}
           >
-            <span style={{ fontSize: '14px', fontWeight: 500, color: colors.text }}>Velora</span>
+            <span style={{ fontSize: '14px', fontWeight: 500, color: colors.text }}>Vela</span>
             <button
               type="button"
               data-testid="version-tap-target"
