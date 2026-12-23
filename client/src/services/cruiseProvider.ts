@@ -4,6 +4,10 @@ import {
   mapBaiduCruiseResponseToRoadData,
 } from '../domain/baiduMappers';
 import { haversineM, wgs84ToGcj02 } from '../domain/coordUtil';
+import {
+  CRUISE_LANE_MIN_MOVING_SPEED_MPS,
+  CruiseLaneTracker,
+} from '../domain/cruiseLaneTracker';
 import { CruiseRequestPolicy } from '../domain/cruiseRequestPolicy';
 import {
   INTERVAL_COOLDOWN_MS,
@@ -16,6 +20,7 @@ import { LocationQuality } from '../domain/locationQuality';
 import {
   type CameraInfo,
   type GpsSample,
+  type Lane,
   type RoadData,
   type ServiceHealth,
   type ServiceStatus,
@@ -23,7 +28,7 @@ import {
   createEmptyRoadData,
   isSpeedEnforcement,
 } from '../domain/models';
-import { PassedCameraTracker } from '../domain/passedCameraTracker';
+import { PassedCameraTracker, angleDiffDeg } from '../domain/passedCameraTracker';
 import { ServiceFailurePolicy } from '../domain/serviceFailurePolicy';
 
 export interface CruiseProviderSnapshot {
@@ -35,9 +40,70 @@ export interface CruiseProviderSnapshot {
 type Listener = (snapshot: CruiseProviderSnapshot) => void;
 
 const POLL_INTERVAL_MS = 5_000;
-const MAX_TRACK_POINTS = 25;
+export const MAX_CRUISE_TRACK_POINTS = 12;
+const TURN_PRUNE_MIN_ANGLE_DEG = 50.0;
+const TURN_PRUNE_NEW_ROAD_POINTS = 3;
+const TURN_PRUNE_NEW_ROAD_CONSISTENCY_DEG = 35.0;
 const CLIENT_FETCH_TIMEOUT_MS = 12_000;
 const HEALTH_FETCH_TIMEOUT_MS = 8_000;
+
+/**
+ * Aligns with Android v3.2.6 track assembly:
+ * - Caps `point_list` to 12 points;
+ * - After a turn (>= 50 deg) with >= 3 consistent moving points on the new road,
+ *   prunes pre-turn points so Baidu server snaps onto the new road immediately.
+ */
+export function pruneTrackAfterTurn(track: GpsSample[]): GpsSample[] {
+  const capped =
+    track.length > MAX_CRUISE_TRACK_POINTS ? track.slice(track.length - MAX_CRUISE_TRACK_POINTS) : track;
+  if (capped.length <= TURN_PRUNE_NEW_ROAD_POINTS) return capped;
+
+  const tailStart = capped.length - TURN_PRUNE_NEW_ROAD_POINTS;
+  const latest = capped[capped.length - 1];
+  if (
+    !latest.hasBearing ||
+    !latest.hasSpeed ||
+    latest.speedMps < CRUISE_LANE_MIN_MOVING_SPEED_MPS
+  ) {
+    return capped;
+  }
+
+  for (let i = tailStart; i < capped.length - 1; i++) {
+    const pt = capped[i];
+    if (
+      !pt.hasBearing ||
+      !pt.hasSpeed ||
+      pt.speedMps < CRUISE_LANE_MIN_MOVING_SPEED_MPS ||
+      angleDiffDeg(pt.bearingDeg, latest.bearingDeg) >= TURN_PRUNE_NEW_ROAD_CONSISTENCY_DEG
+    ) {
+      return capped;
+    }
+  }
+
+  for (let i = tailStart - 1; i >= 0; i--) {
+    const pt = capped[i];
+    if (!pt.hasBearing || !pt.hasSpeed || pt.speedMps < CRUISE_LANE_MIN_MOVING_SPEED_MPS) {
+      continue;
+    }
+    if (angleDiffDeg(pt.bearingDeg, latest.bearingDeg) >= TURN_PRUNE_MIN_ANGLE_DEG) {
+      return capped.slice(i + 1);
+    }
+  }
+  return capped;
+}
+
+function lanesEqual(a: Lane[], b: Lane[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const da = a[i].directions;
+    const db = b[i].directions;
+    if (da.length !== db.length) return false;
+    for (let j = 0; j < da.length; j++) {
+      if (da[j] !== db[j]) return false;
+    }
+  }
+  return true;
+}
 
 export interface WebCruiseProviderOptions {
   fetchTimeoutMs?: number;
@@ -48,12 +114,13 @@ export interface WebCruiseProviderOptions {
 /**
  * Web cruise provider backed by the same-origin `/api/cruise/*` proxy.
  * Mirrors Android BaiduCruiseProvider's request policy, local distance updates,
- * PassedCameraTracker eviction, IntervalTracker state machine, 60 s cooldown,
- * and ServiceFailurePolicy backoff.
+ * PassedCameraTracker eviction, CruiseLaneTracker 1 Hz progression,
+ * IntervalTracker state machine, 60 s cooldown, and ServiceFailurePolicy backoff.
  */
 export class WebCruiseProvider {
   private readonly requestPolicy = new CruiseRequestPolicy();
   private readonly passedCameraTracker = new PassedCameraTracker();
+  private readonly cruiseLaneTracker = new CruiseLaneTracker();
   private readonly listeners = new Set<Listener>();
 
   private track: GpsSample[] = [];
@@ -167,11 +234,8 @@ export class WebCruiseProvider {
     }
 
     this.latestGps = sample;
-    this.track.push(sample);
-    if (this.track.length > MAX_TRACK_POINTS) {
-      this.track.shift();
-    }
-    this.recomputeCameraDistances(sample);
+    this.track = pruneTrackAfterTurn([...this.track, sample]);
+    this.updateLocalProgress(sample, nowWall);
     // Trigger immediate first poll once we have a valid fix
     if (!this.road.isValid && this.inflightAbort === null) {
       void this.pollTick();
@@ -309,10 +373,22 @@ export class WebCruiseProvider {
         bearingDeg: gps.bearingDeg,
         hasBearing: gps.hasBearing,
       });
+      const laneState = {
+        nowMs: nowWall,
+        carLatGcj02: gcj.lat,
+        carLngGcj02: gcj.lng,
+        speedMps: gps.speedMps,
+        hasSpeed: gps.hasSpeed,
+        bearingDeg: gps.bearingDeg,
+        hasBearing: gps.hasBearing,
+      };
+      this.cruiseLaneTracker.onRefresh(mapped.laneSegments ?? [], laneState);
+      const activeLanes = this.cruiseLaneTracker.resolveLanes(laneState);
       const nearest = findNearestSpeedCamera(activeCameras);
       this.road = {
         ...mapped,
         cameras: activeCameras,
+        lanes: activeLanes,
         cameraSpeedLimit:
           nearest?.speedLimit && nearest.speedLimit > 0 ? nearest.speedLimit : null,
         cameraAhead: nearest !== null,
@@ -338,9 +414,32 @@ export class WebCruiseProvider {
     }
   }
 
-  private recomputeCameraDistances(gps: GpsSample): void {
+  private updateLocalProgress(gps: GpsSample, nowWall: number): void {
     const current = this.road;
-    if (!current.isValid || current.cameras.length === 0) return;
+    if (!current.isValid) return;
+
+    const gcj = wgs84ToGcj02(gps.latitude, gps.longitude);
+    const activeLanes = this.cruiseLaneTracker.resolveLanes({
+      nowMs: nowWall,
+      carLatGcj02: gcj.lat,
+      carLngGcj02: gcj.lng,
+      speedMps: gps.speedMps,
+      hasSpeed: gps.hasSpeed,
+      bearingDeg: gps.bearingDeg,
+      hasBearing: gps.hasBearing,
+    });
+    const lanesChanged = !lanesEqual(current.lanes, activeLanes);
+
+    if (current.cameras.length === 0) {
+      if (lanesChanged) {
+        this.road = {
+          ...current,
+          lanes: activeLanes,
+        };
+        this.emit();
+      }
+      return;
+    }
 
     const dtS =
       this.lastGpsAtMs > 0
@@ -348,7 +447,6 @@ export class WebCruiseProvider {
         : 0.0;
     this.lastGpsAtMs = gps.timestampMs;
 
-    const gcj = wgs84ToGcj02(gps.latitude, gps.longitude);
     const measured = current.cameras.map((cam) =>
       cam.latitude === 0 && cam.longitude === 0
         ? cam
@@ -386,6 +484,7 @@ export class WebCruiseProvider {
     this.road = {
       ...current,
       cameras,
+      lanes: activeLanes,
       interval,
       cameraSpeedLimit: nearest?.speedLimit && nearest.speedLimit > 0 ? nearest.speedLimit : null,
       intervalSpeedLimit,
@@ -409,6 +508,7 @@ export class WebCruiseProvider {
     this.lastGpsAtMs = 0;
     this.intervalCooldownUntilMs = 0;
     this.passedCameraTracker.reset();
+    this.cruiseLaneTracker.reset();
     this.requestPolicy.resetSession();
     this.latestGps = null;
     this.track = [];

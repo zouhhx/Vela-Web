@@ -74,6 +74,23 @@ export interface Lane {
   validityPeriod?: string | null;
 }
 
+export interface CruiseLaneSegment {
+  lanes: Lane[];
+  /** Start-display coordinate (GCJ-02), typically 100-150m before stop line. */
+  showLat: number | null;
+  showLng: number | null;
+  /** Stop-line hide coordinate (GCJ-02, hide_distance_to_gdpt = 0). */
+  hideLat: number | null;
+  hideLng: number | null;
+  /** Visual instruction anchor coordinate (GCJ-02). */
+  guideLat: number | null;
+  guideLng: number | null;
+  /** Bearing from showPos -> stopPos when >= 15m apart; null otherwise. */
+  approachBearingDeg: number | null;
+  /** Fallback distance when coordinates are absent. */
+  fallbackDistM: number;
+}
+
 export type LocationSource = 'GPS' | 'FUSED' | 'NETWORK' | 'UNKNOWN';
 
 export type LocationTier = 'NONE' | 'APPROXIMATE' | 'GOOD';
@@ -261,6 +278,7 @@ export interface RoadData {
   intervalSpeedLimit: number | null;
   cameras: CameraInfo[];
   lanes: Lane[];
+  laneSegments?: CruiseLaneSegment[];
   trafficLight: TrafficLightInfo | null;
   cameraAhead: boolean;
   cameraType: CameraType;
@@ -283,6 +301,7 @@ export function createEmptyRoadData(): RoadData {
     intervalSpeedLimit: null,
     cameras: [],
     lanes: [],
+    laneSegments: [],
     trafficLight: null,
     cameraAhead: false,
     cameraType: 'OTHER',

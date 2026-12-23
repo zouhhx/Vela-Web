@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   CRUISE_DEMO_STEPS,
@@ -6,10 +8,16 @@ import {
   demoStepStartMs,
 } from './cruiseDemoScenario';
 import {
+  LaneGuide,
+  isForkBothLane,
+  resolveLaneCardMinWidth,
+} from '../ui/components/LaneGuide';
+import {
   computePortraitCruiseGeometry,
   resolveCruiseLowerMetrics,
 } from '../ui/screens/CruiseLayoutMetrics';
 import {
+  DARK_COLORS,
   SLM_MOTION,
   computeSeverePulseAlpha,
   lerpHexColor,
@@ -103,6 +111,82 @@ describe('CruiseLayoutMetrics & theme physics', () => {
     });
     expect(tight.tier).toBe('COMPACT');
     expect(tight.avgDiameter).toBe(84);
+
+    // CE-013: standard 360x780 / iPhone 15 Pro (belowHeight ~205-217) single/dual non-avg slots enter SPACIOUS
+    const phoneSingleLane = resolveCruiseLowerMetrics({
+      belowHeight: 205,
+      showAvg: false,
+      hasLanes: true,
+      hasCamera: false,
+      hasTrafficLight: false,
+      multiDirLight: false,
+    });
+    expect(phoneSingleLane.tier).toBe('SPACIOUS');
+    expect(phoneSingleLane.laneCardWidth).toBe(68);
+    expect(phoneSingleLane.laneCardHeight).toBe(58);
+    expect(phoneSingleLane.laneArrowRatio).toBe(0.64);
+
+    const phoneLaneAndCam = resolveCruiseLowerMetrics({
+      belowHeight: 210,
+      showAvg: false,
+      hasLanes: true,
+      hasCamera: true,
+      hasTrafficLight: false,
+      multiDirLight: false,
+    });
+    expect(phoneLaneAndCam.tier).toBe('SPACIOUS');
+    expect(phoneLaneAndCam.spaciousCapsules).toBe(true);
+
+    // Extreme 4-way concurrency (avg + lanes + camera + multi-dir light) stays COMPACT and clip-free
+    const fullConcurrent = resolveCruiseLowerMetrics({
+      belowHeight: 210,
+      showAvg: true,
+      hasLanes: true,
+      hasCamera: true,
+      hasTrafficLight: true,
+      multiDirLight: true,
+    });
+    expect(fullConcurrent.tier).toBe('COMPACT');
+    expect(fullConcurrent.pairAvgAndLight).toBe(true);
+    expect(fullConcurrent.avgDiameter).toBe(84);
+    expect(fullConcurrent.laneCardWidth).toBe(48);
+    expect(fullConcurrent.laneCardHeight).toBe(42);
+
+    // Extreme short screen (< 170px) still enters COMPACT
+    const veryShort = resolveCruiseLowerMetrics({
+      belowHeight: 165,
+      showAvg: false,
+      hasLanes: true,
+      hasCamera: false,
+      hasTrafficLight: false,
+      multiDirLight: false,
+    });
+    expect(veryShort.tier).toBe('COMPACT');
+  });
+
+  it('renders cruise LaneGuide with CE-004 1.28:1 FORK_BOTH wide canvas and expanded min-width', () => {
+    expect(isForkBothLane(['LEFT', 'STRAIGHT', 'RIGHT'])).toBe(true);
+    expect(isForkBothLane(['LEFT', 'STRAIGHT'])).toBe(false);
+    // Compact 48x42: iconH = 26.88, iconW = 34.4, iconW + 14 = 48.4 -> ceil 49
+    expect(resolveLaneCardMinWidth(['LEFT', 'STRAIGHT', 'RIGHT'], 48, 42, 0.64)).toBe(49);
+    expect(resolveLaneCardMinWidth(['STRAIGHT'], 48, 42, 0.64)).toBe(48);
+
+    const html = renderToStaticMarkup(
+      createElement(LaneGuide, {
+        lanes: [
+          { directions: ['LEFT'] },
+          { directions: ['LEFT', 'STRAIGHT', 'RIGHT'] },
+          { directions: ['BUS'] },
+        ],
+        cardWidth: 68,
+        cardHeight: 58,
+        arrowRatio: 0.64,
+        colors: DARK_COLORS,
+      }),
+    );
+    expect(html).toContain('data-lane-glyph="fork-both"');
+    expect(html).toContain('viewBox="0 0 30.72 24"');
+    expect(html).toContain('公交');
   });
 
   it('keeps portrait gauge and bottom capsules strictly non-overlapping under iPhone safe areas', () => {

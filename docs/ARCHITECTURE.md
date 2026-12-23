@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.2.0 / Vela 品牌与首屏提速基线，与源码同步】**（2026-12-21）。
+> 状态：**【v0.2.0 / Vela 品牌与首屏提速基线，与源码同步】**（2026-12-23）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
@@ -50,7 +50,7 @@ Velora-Web/
 │       ├── domain/              # 1:1 移植 Android 纯逻辑（零浏览器依赖，Vitest 全覆盖）
 │       │   ├── models.ts / coordUtil.ts / locationQuality.ts / speedFilter.ts / distanceFormat.ts
 │       │   ├── serviceFailurePolicy.ts / overspeedDetector.ts / intervalEngine.ts / intervalTracker.ts
-│       │   ├── passedCameraTracker.ts / trafficLightResolver.ts / roadDataMerger.ts
+│       │   ├── passedCameraTracker.ts / cruiseLaneTracker.ts / trafficLightResolver.ts / roadDataMerger.ts
 │       │   ├── cruiseRequestPolicy.ts / cruiseUiState.ts / baiduMappers.ts
 │       │   └── accel/           # models / performanceCalculator / zeroHundredSession / accelSpeedFilter / accelMilestoneTracker / accelHistoryFormatter / accelAssistPolicy / accelGnssAdapter
 │       ├── services/            # 浏览器/网络适配层
@@ -82,9 +82,10 @@ Velora-Web/
 | `CruiseViewModel.kt` (`buildCruiseUiState` / `isCruiseSevereAlertActive`) | `cruiseUiState.ts` | 道路限速仅展示、警示唯一依据电子眼/区间自身限速、800m 范围、三档限速独立 |
 | `IntervalEngine.kt` + `IntervalTracker.kt` | `intervalEngine.ts` + `intervalTracker.ts` | `MIN_SPEED_COVERAGE = 0.70`、60s 冷却、30s 刷新跨越保留累计 |
 | `PassedCameraTracker.kt` | `passedCameraTracker.ts` | 保守双通道过点淘汰、不淘汰 `rawType 5/9`、`<1.5 m/s` 永不淘汰 |
+| `CruiseLaneTracker.kt`（v3.2.6） | `cruiseLaneTracker.ts` | 缓存沿途多路口 `lane_info`、500m 展示、1Hz 过线/转弯即时消除、`<1.5 m/s` 防误消、同直路空回包抗闪断 |
 | `MergedBaiduProvider.kt` (`RoadDataMerger`) | `roadDataMerger.ts` | 失效源不贡献字段、超视距过期无缝降级纯 HTTP |
-| `CruiseRequestPolicy.kt` | `cruiseRequestPolicy.ts` | 首次立即、移动 30s、静止 `<25m` 节流、`302` 退避 15min、`resetSession()` |
-| `BaiduMappers.kt` + `Enums.kt` | `baiduMappers.ts` | `ext_info=20`、码值 `53` 排除、`speedLimit = null` 不拿摄像头限速填充 |
+| `CruiseRequestPolicy.kt`（v3.2.6） | `cruiseRequestPolicy.ts` | 首次立即、移动 30s、转弯提前刷新（`≥5 km/h`、`≥8s`、`≥40m`、`≥45°`）、静止 `<25m` 节流、`302` 退避 15min、`resetSession()` |
+| `BaiduMappers.kt` + `Enums.kt`（v3.2.6） | `baiduMappers.ts` | `ext_info=20`、码值 `53` 排除、`speedLimit = null` 不拿摄像头限速填充、顺向候选路由校验与 `steps[].guidance.visual_instructions[].lane_info[]` 全段解析 |
 | `TrafficLightResolver.kt` | `trafficLightResolver.ts` | 严格以百度返回 `timestamp` 推进多方向/多相位倒计时 |
 | `ZeroHundredSession.java` + `PerformanceCalculator.java` | `accel/zeroHundredSession.ts` + `performanceCalculator.ts` | 静止 2s、0.5 km/h 插值、纯 GNSS `t0`、`12 km/h` 终点容差、`25 m/s²` 防跳变、`<40 km/h` 静默重置 |
 | `AccelMilestoneTracker.kt` | `accel/accelMilestoneTracker.ts` | 严格依据原生 GNSS 速度触发 60 / 100 离线语音 |
@@ -96,12 +97,12 @@ Velora-Web/
 ### 4.1 巡航态主链路
 1. `geolocation.ts` 启动 `watchPosition({ enableHighAccuracy: true, maximumAge: 0 })`，将浏览器 `GeolocationPosition` 转为 `GpsSample`（WGS-84）并经 `locationQuality.ts` 判定 `NONE / APPROXIMATE / GOOD`（保留 2.5s 防闪断 hold）。
 2. `cruiseProvider.ts` 接收 `GOOD` 样本：
-   - 驱动 HTTP 巡航（`CruiseRequestPolicy` 门控 → `GET /api/cruise/detection|refresh`），每次新 GPS 样本即时按 `haversine` 重算距离、跑 `PassedCameraTracker` 与 `IntervalTracker`；
-   - **当前通道现状**：服务端已预留 `/ws/horizon`、`/api/lamp/static`、`/api/lamp/dynamic` 代理，领域层也已完成 `parseHorizonEvent` / `HorizonLocStamp` / `parseLampDynamicResponse` / `RoadDataMerger` / `TrafficLightResolver` 移植与单测；因当前账号超视距与红绿灯试用均已过期，前端 `WebCruiseProvider` 当前仅启用 HTTP 巡航（不空跑无效重连），设置页「服务状态」如实标注为「预留（未启用）」，待更换有效 AK 后再补前端连接层并实测。
+   - 驱动 HTTP 巡航（`CruiseRequestPolicy` 含转弯提前刷新门控、`point_list` 上限 12 点 + 转弯裁旧点 → `GET /api/cruise/detection|refresh`），每次新 GPS 样本即时按 `haversine` 重算距离、跑 `PassedCameraTracker`、`IntervalTracker` 与 `CruiseLaneTracker`（即使 `camera_list` 为空也 1Hz 推进车道）；
+   - **当前通道现状**：服务端已预留 `/ws/horizon`、`/api/lamp/static`、`/api/lamp/dynamic` 代理，领域层也已完成 `parseHorizonEvent` / `HorizonLocStamp` / `parseLampDynamicResponse` / `RoadDataMerger` / `TrafficLightResolver` 移植与单测；因当前账号超视距与红绿灯试用均已过期，前端 `WebCruiseProvider` 当前仅启用 HTTP 巡航（免费下发电子眼与沿途路口车道，不空跑无效重连），设置页「服务状态」如实标注为「预留（未启用）」，待更换有效 AK 后再补前端连接层并开启 `ENABLE_RESERVED_PROXIES=true` 实测。
 3. `buildCruiseUiState`（以及未来多源时的 `RoadDataMerger.merge(horizon, http)`）产出状态驱动 UI：
-   - `SpeedGauge`（160 km/h 满表，Canvas + **按需启停 `requestAnimationFrame`** 物理阻尼弹簧，收敛静止后 0 CPU/GPU）；
-   - `LimitSign`（沿弧动态定位，纯 HTTP 时为 `null` 自动隐藏，按需 rAF）；
-   - `CameraCapsule` / `IntervalAvgCircle` / `TrafficLightCapsule`（底部安全区向上贴底自适应，均按需 rAF）；
+   - `SpeedGauge`（160 km/h 满表，Canvas + **按需启停 `requestAnimationFrame`** 物理阻尼弹簧，收敛静止或大地图展开稳态/子页覆盖隐藏时 0 CPU/GPU）；
+   - `LimitSign`（沿弧动态定位，纯 HTTP 时为 `null` 自动隐藏，按需 rAF + 隐藏态停帧）；
+   - `LaneGuide` / `CameraCapsule` / `IntervalAvgCircle` / `TrafficLightCapsule`（按 CE-013 底部三档贴底自适应，`LaneGuide` 为等权白底黑箭头独立卡片并遵循 CE-004 `FORK_BOTH` `1.28:1` 宽画布；其余组件按需 rAF 并在隐藏态停 rAF 与 250ms ticker/黄闪动画且不清空行，切回即刷新）；
    - `SevereEdgeGlow`（全屏 `pointer-events: none` 四边静态渐变红光 + inset 细边框，纯 GPU `opacity` 呼吸动画，非严重超速时完全静止 0 CPU/GPU）。
 
 ### 4.2 零百加速链路（可完全离线）

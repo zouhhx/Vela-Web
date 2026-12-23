@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CruiseUiState } from '../../domain/cruiseUiState';
 import { CameraCapsule } from '../components/CameraCapsule';
 import { IntervalAvgCircle } from '../components/IntervalAvgCircle';
+import { LaneGuide } from '../components/LaneGuide';
 import { GaugeWithSign } from '../components/LimitSign';
 import { TrafficLightCapsule } from '../components/TrafficLightCapsule';
 import type { SlmColors } from '../theme/tokens';
@@ -13,6 +14,7 @@ import {
 export interface CruiseContentProps {
   state: CruiseUiState;
   colors: SlmColors;
+  visible?: boolean;
 }
 
 /**
@@ -21,7 +23,7 @@ export interface CruiseContentProps {
  *   secondary capsules stack bottom-up with 3-tier responsive sizing and readability floors.
  * - Landscape: Gauge + optional IntervalAvgCircle centered above compact capsules.
  */
-export function CruiseContent({ state, colors }: CruiseContentProps) {
+export function CruiseContent({ state, colors, visible = true }: CruiseContentProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({
     width: 390,
@@ -63,6 +65,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
 
   const landscape = size.width > size.height;
   const showAvg = state.interval.phase === 'INSIDE' && state.intervalAvgVisible;
+  const hasLanes = state.lanes.length > 0;
   const hasTrafficLight =
     state.trafficLight !== null &&
     state.trafficLight.distanceM <= 300.0 &&
@@ -108,6 +111,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
             signSize={signSize}
             safePad={14}
             colors={colors}
+            visible={visible}
           />
           {showAvg && (
             <IntervalAvgCircle
@@ -116,6 +120,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
               limit={state.intervalLimit}
               diameter={avgSize}
               colors={colors}
+              visible={visible}
             />
           )}
         </div>
@@ -127,6 +132,14 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
             width: '100%',
           }}
         >
+          <LaneGuide
+            lanes={state.lanes}
+            cardWidth={48}
+            cardHeight={42}
+            arrowRatio={0.64}
+            compact
+            colors={colors}
+          />
           <CameraCapsule
             visible={state.cameraAhead}
             cameraType={state.cameraType}
@@ -136,7 +149,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
             compact
             colors={colors}
           />
-          <TrafficLightCapsule info={state.trafficLight} compact colors={colors} />
+          <TrafficLightCapsule info={state.trafficLight} compact active={visible} colors={colors} />
         </div>
       </div>
     );
@@ -155,6 +168,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
   const metrics = resolveCruiseLowerMetrics({
     belowHeight,
     showAvg,
+    hasLanes,
     hasCamera: state.cameraAhead,
     hasTrafficLight,
     multiDirLight,
@@ -198,6 +212,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
             signSize={portraitSign}
             safePad={signSafePad}
             colors={colors}
+            visible={visible}
           />
         </div>
 
@@ -231,17 +246,28 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
                 limit={state.intervalLimit}
                 diameter={metrics.avgDiameter}
                 colors={colors}
+                visible={visible}
               />
               {metrics.pairAvgAndLight && (
                 <TrafficLightCapsule
                   info={state.trafficLight}
                   compact
                   fromTop
+                  active={visible}
                   colors={colors}
                 />
               )}
             </div>
           )}
+
+          <LaneGuide
+            lanes={state.lanes}
+            cardWidth={metrics.laneCardWidth}
+            cardHeight={metrics.laneCardHeight}
+            arrowRatio={metrics.laneArrowRatio}
+            compact={metrics.compactCapsules}
+            colors={colors}
+          />
 
           <CameraCapsule
             visible={state.cameraAhead}
@@ -259,6 +285,7 @@ export function CruiseContent({ state, colors }: CruiseContentProps) {
               info={state.trafficLight}
               compact={metrics.compactCapsules}
               spacious={metrics.spaciousCapsules}
+              active={visible}
               colors={colors}
             />
           )}

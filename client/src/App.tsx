@@ -300,8 +300,9 @@ export function App() {
   );
 
   const effectiveBrowserMapAk = settings.customBrowserMapAk.trim() || serverBrowserMapAk;
+  const shellVisible = activeEntries.length === 0;
   const severeActive =
-    activeEntries.length === 0 && cruiseState.showSpeed && isCruiseSevereAlertActive(cruiseState);
+    shellVisible && cruiseState.showSpeed && isCruiseSevereAlertActive(cruiseState);
 
   const renderSubRoute = (subRoute: SubRoute) => {
     if (subRoute === 'settings') {
@@ -387,6 +388,7 @@ export function App() {
           amapConfigured={serverAmapConfigured}
           browserMapAk={effectiveBrowserMapAk}
           configLoading={configState === 'loading' && settings.customBrowserMapAk.trim().length === 0}
+          shellVisible={shellVisible}
           darkMap={isDark}
           trafficEnabled={settings.mapTrafficEnabled}
           mapExpanded={mapExpanded}

@@ -19,12 +19,25 @@ export interface SpeedGaugeProps {
   hasSpeed: boolean;
   diameter: number;
   colors: SlmColors;
+  visible?: boolean;
+}
+
+export function shouldSpeedGaugeContinueRaf(params: {
+  visible: boolean;
+  reduced: boolean;
+  severe: boolean;
+  hasSpeed: boolean;
+  settled: boolean;
+}): boolean {
+  if (!params.visible) return false;
+  const needsContinuous = !params.reduced && (params.severe || !params.hasSpeed);
+  return needsContinuous || !params.settled;
 }
 
 /**
  * 1:1 port of Android SpeedGauge.kt (160 km/h full-scale arc, 80 km/h = 180 deg).
- * Runs rAF strictly on demand (active spring, fade, severe pulse, or searching breath),
- * sleeping at 0 CPU/GPU once settled.
+ * Runs rAF strictly on demand (active spring, fade, severe pulse, or searching breath)
+ * while visible, sleeping at 0 CPU/GPU once settled or hidden.
  */
 export function SpeedGauge({
   speedKmh,
@@ -32,6 +45,7 @@ export function SpeedGauge({
   hasSpeed,
   diameter,
   colors,
+  visible = true,
 }: SpeedGaugeProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -39,6 +53,7 @@ export function SpeedGauge({
   const dashRef = useRef<HTMLDivElement | null>(null);
   const badgeRef = useRef<HTMLDivElement | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
+  const sleepRef = useRef<(() => void) | null>(null);
 
   const over = hasSpeed && (overSpeed === 'OVER' || overSpeed === 'SEVERE');
   const severe = hasSpeed && overSpeed === 'SEVERE';
@@ -62,6 +77,7 @@ export function SpeedGauge({
     severe,
     diameter,
     colors,
+    visible,
   });
 
   useEffect(() => {
@@ -73,13 +89,14 @@ export function SpeedGauge({
     s.hasSpeed = hasSpeed;
     s.diameter = diameter;
     s.colors = colors;
-    if (hasSpeed && !s.prevHasSpeed && !reduced) {
+    s.visible = visible;
+    if (visible && hasSpeed && !s.prevHasSpeed && !reduced) {
       // Smooth spring takeover when real speed replaces the searching dash
       s.liveScale = 0.86;
       s.liveScaleVel = 0;
     }
     s.prevHasSpeed = hasSpeed;
-    if (severe && !s.prevSevere && !reduced) {
+    if (visible && severe && !s.prevSevere && !reduced) {
       s.severeScale = 1.035;
       s.severeScaleVel = 0;
     } else if (!severe) {
@@ -88,7 +105,7 @@ export function SpeedGauge({
     }
     s.prevSevere = severe;
     s.severe = severe;
-    if (reduced) {
+    if (reduced || !visible) {
       s.frac = s.targetFrac;
       s.fracVel = 0;
       s.overT = s.targetOver;
@@ -98,8 +115,12 @@ export function SpeedGauge({
       s.severeScale = 1;
       s.severeScaleVel = 0;
     }
-    wakeRef.current?.();
-  }, [speedKmh, over, severe, hasSpeed, diameter, colors]);
+    if (visible) {
+      wakeRef.current?.();
+    } else {
+      sleepRef.current?.();
+    }
+  }, [speedKmh, over, severe, hasSpeed, diameter, colors, visible]);
 
   useEffect(() => {
     let rafId: number | null = null;
@@ -107,10 +128,11 @@ export function SpeedGauge({
 
     const draw = (now: number) => {
       rafId = null;
+      const s = stateRef.current;
+      if (!s.visible) return;
       const dtSec = Math.max(0, Math.min(0.05, (now - lastTs) / 1000));
       lastTs = now;
 
-      const s = stateRef.current;
       const reduced = prefersReducedMotion();
       let fracSettled = true;
       let scaleSettled = true;
@@ -243,30 +265,43 @@ export function SpeedGauge({
         }
       }
 
-      const needsContinuous = !reduced && (s.severe || !s.hasSpeed);
+      const settled =
+        fracSettled && scaleSettled && overSettled && liveSettled && liveScaleSettled;
       if (
-        needsContinuous ||
-        !fracSettled ||
-        !scaleSettled ||
-        !overSettled ||
-        !liveSettled ||
-        !liveScaleSettled
+        shouldSpeedGaugeContinueRaf({
+          visible: s.visible,
+          reduced,
+          severe: s.severe,
+          hasSpeed: s.hasSpeed,
+          settled,
+        })
       ) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
 
+    const sleep = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const wake = () => {
-      if (rafId !== null) return;
+      if (!stateRef.current.visible || rafId !== null) return;
       lastTs = performance.now();
       rafId = window.requestAnimationFrame(draw);
     };
 
     wakeRef.current = wake;
-    wake();
+    sleepRef.current = sleep;
+    if (stateRef.current.visible) {
+      wake();
+    }
     return () => {
       wakeRef.current = null;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      sleepRef.current = null;
+      sleep();
     };
   }, []);
 

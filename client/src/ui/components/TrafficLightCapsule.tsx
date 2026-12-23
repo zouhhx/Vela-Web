@@ -99,28 +99,37 @@ export interface TrafficLightCapsuleProps {
   compact?: boolean;
   spacious?: boolean;
   fromTop?: boolean;
+  active?: boolean;
   colors: SlmColors;
+}
+
+export function shouldTrafficLightTick(info: TrafficLightInfo | null, active: boolean): boolean {
+  return active && info !== null && info.distanceM <= 300.0;
 }
 
 /**
  * 1:1 port of Android TrafficLightCapsule.kt.
+ * Pauses its 250ms wall-clock ticker and flashing animation when `active` is false
+ * without clearing resolved rows, then refreshes immediately on becoming active.
  */
 export function TrafficLightCapsule({
   info,
   compact = false,
   spacious = false,
   fromTop = false,
+  active = true,
   colors,
 }: TrafficLightCapsuleProps) {
   const inRange = info !== null && info.distanceM <= 300.0;
+  const shouldTick = shouldTrafficLightTick(info, active);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!inRange) return;
+    if (!shouldTick) return;
     setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, [info, inRange]);
+  }, [info, shouldTick]);
 
   const rows = inRange ? resolveLightRows(info, nowMs) : [];
   if (rows.length === 0) return null;
@@ -194,7 +203,7 @@ export function TrafficLightCapsule({
               }}
             />
             <span
-              className={isFlashing ? 'slm-flashing-yellow' : undefined}
+              className={active && isFlashing ? 'slm-flashing-yellow' : undefined}
               style={{
                 width: `${dotSize}px`,
                 height: `${dotSize}px`,
@@ -215,7 +224,7 @@ export function TrafficLightCapsule({
             />
             {stateText && (
               <span
-                className={isFlashing ? 'slm-flashing-yellow' : undefined}
+                className={active && isFlashing ? 'slm-flashing-yellow' : undefined}
                 style={{
                   marginLeft: `${compact ? 1 : 2}px`,
                   fontSize: '11px',

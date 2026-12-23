@@ -44,6 +44,21 @@ export function selectMapEngine(params: {
   return 'backdrop';
 }
 
+export function resolveMapLayerActivity(params: {
+  shellVisible: boolean;
+  mapExpanded: boolean;
+  mapSettled: boolean;
+}): { cruiseVisible: boolean; mapChromeActive: boolean } {
+  const { shellVisible, mapExpanded, mapSettled } = params;
+  if (!shellVisible) {
+    return { cruiseVisible: false, mapChromeActive: false };
+  }
+  return {
+    cruiseVisible: !mapExpanded || !mapSettled,
+    mapChromeActive: mapExpanded,
+  };
+}
+
 export interface MapTransitionLayerProps {
   cruiseState: CruiseUiState;
   gpsSample: GpsSample;
@@ -51,6 +66,7 @@ export interface MapTransitionLayerProps {
   amapConfigured: boolean;
   browserMapAk: string;
   configLoading?: boolean;
+  shellVisible?: boolean;
   darkMap: boolean;
   trafficEnabled: boolean;
   mapExpanded: boolean;
@@ -105,6 +121,7 @@ export function MapTransitionLayer({
   amapConfigured,
   browserMapAk,
   configLoading = false,
+  shellVisible = true,
   darkMap,
   trafficEnabled,
   mapExpanded,
@@ -199,6 +216,11 @@ export function MapTransitionLayer({
     amapFailed,
     browserMapAk,
     baiduFailed,
+  });
+  const { cruiseVisible, mapChromeActive } = resolveMapLayerActivity({
+    shellVisible,
+    mapExpanded,
+    mapSettled,
   });
   const reveal = computeMapRevealTransforms(mapExpanded ? 1 : 0, landscape);
 
@@ -363,12 +385,12 @@ export function MapTransitionLayer({
         {landscape ? (
           <div style={{ display: 'flex', width: '100%', height: '100%' }}>
             <div style={{ width: '50%', height: '100%' }}>
-              <CruiseContent state={cruiseState} colors={colors} />
+              <CruiseContent state={cruiseState} colors={colors} visible={cruiseVisible} />
             </div>
             <div style={{ width: '50%', height: '100%' }} />
           </div>
         ) : (
-          <CruiseContent state={cruiseState} colors={colors} />
+          <CruiseContent state={cruiseState} colors={colors} visible={cruiseVisible} />
         )}
 
         {/* Tap corner map to expand (matches Android CruiseLayer 44%x36% portrait / 50%x100% landscape) */}
@@ -463,7 +485,13 @@ export function MapTransitionLayer({
           </div>
 
           <div style={{ pointerEvents: 'none' }}>
-            <TrafficLightCapsule info={cruiseState.trafficLight} compact fromTop colors={colors} />
+            <TrafficLightCapsule
+              info={cruiseState.trafficLight}
+              compact
+              fromTop
+              active={mapChromeActive}
+              colors={colors}
+            />
           </div>
         </div>
 

@@ -74,6 +74,7 @@ export const RoadDataMerger = {
       cameraSpeedLimit: cameraSource?.cameraSpeedLimit ?? null,
       cameras: cameraSource?.cameras ?? [],
       lanes: laneSource?.lanes ?? [],
+      laneSegments: laneSource?.laneSegments ?? [],
       trafficLight: lightSource?.trafficLight ?? null,
       cameraAhead: cameraSource?.cameraAhead ?? false,
       cameraType: cameraSource?.cameraType ?? 'OTHER',

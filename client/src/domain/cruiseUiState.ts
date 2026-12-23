@@ -4,6 +4,7 @@ import {
   type CameraType,
   type GpsSample,
   type IntervalSnapshot,
+  type Lane,
   type LocationStatus,
   type LocationTier,
   type OverSpeedState,
@@ -52,6 +53,7 @@ export interface CruiseUiState {
   cameraLabel: string;
   /** Limit of the active camera or interval section (never borrowed from road limit). */
   cameraLimit: number | null;
+  lanes: Lane[];
   trafficLight: TrafficLightInfo | null;
   interval: IntervalSnapshot;
   /** Enforcement limit of the active interval section (distinct from road limit). */
@@ -161,6 +163,7 @@ export function buildCruiseUiState(params: {
     cameraDistText: distText,
     cameraLabel: label,
     cameraLimit,
+    lanes: roadUsable ? road.lanes : [],
     trafficLight: roadUsable ? road.trafficLight : null,
     interval: status.cruiseData ? road.interval : createEmptyIntervalSnapshot(),
     intervalLimit,

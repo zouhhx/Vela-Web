@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   HorizonLocStamp,
   buildCruisePointList,
+  extractCruiseLaneSegments,
   mapBaiduCruiseResponseToRoadData,
   parseHorizonEvent,
   parseLampDynamicResponse,
+  selectHeadingAlignedRoute,
 } from './baiduMappers';
 import { gcj02ToBd09, haversineM, wgs84ToBd09, wgs84ToGcj02 } from './coordUtil';
+import { CruiseLaneTracker } from './cruiseLaneTracker';
 import { CruiseRequestPolicy } from './cruiseRequestPolicy';
 import { formatDistance } from './distanceFormat';
 import { LocationQuality, LocationStatusTracker } from './locationQuality';
@@ -148,6 +151,167 @@ describe('Baidu mappers, camera codes & protocols', () => {
     });
     expect(missingTs.timestampMs).toBe(0);
   });
+
+  it('parses real-car visual_instructions lane_info (reversed left-to-right) and never borrows cross-street candidate lanes', () => {
+    // Car heading East (90 deg)
+    const gps = sampleAt(31.26, 120.857, 40);
+    const gcj = wgs84ToGcj02(gps.latitude, gps.longitude);
+    const resp = {
+      status: 0,
+      message: 'ok',
+      result: {
+        routes: [
+          {
+            route_id: 'straight-east-no-lanes',
+            steps: [
+              {
+                // Path going East (~90 deg)
+                path: `${gcj.lng},${gcj.lat};${gcj.lng + 0.002},${gcj.lat}`,
+                guidance: {},
+              },
+            ],
+          },
+          {
+            route_id: 'turn-north-with-lanes',
+            steps: [
+              {
+                // Path going North (~0 deg) with lanes that MUST NOT be borrowed when car goes East
+                path: `${gcj.lng},${gcj.lat};${gcj.lng},${gcj.lat + 0.002}`,
+                guidance: {
+                  visual_instructions: [
+                    {
+                      distance_to_origin: 180,
+                      position: `${gcj.lng},${gcj.lat + 0.0018}`,
+                      lane_info: [
+                        {
+                          distance_to_gdpt: 150,
+                          position: `${gcj.lng},${gcj.lat + 0.0005}`,
+                          hide_distance_to_gdpt: 0,
+                          hide_position: `${gcj.lng},${gcj.lat + 0.0018}`,
+                          lanes: [
+                            {
+                              direction_highlight: [
+                                { direction: 2, highlight: true },
+                                { direction: 4, highlight: false },
+                              ],
+                            },
+                            { direction_highlight: [{ direction: 3, highlight: false }] },
+                            { direction_highlight: [{ direction: 4, highlight: false }] },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    // Moving East: strictly sticks with route[0] (no lanes)
+    const eastRoad = mapBaiduCruiseResponseToRoadData(resp, gps, 10_000);
+    expect(eastRoad.roadId).toBe('straight-east-no-lanes');
+    expect(eastRoad.lanes).toEqual([]);
+    expect(eastRoad.laneSegments).toEqual([]);
+
+    // Now car has turned North (0 deg): selects heading-aligned route[1] and reverses lanes right->left to left->right
+    const northGps = { ...gps, bearingDeg: 2 };
+    const selected = selectHeadingAlignedRoute(resp.result.routes, northGps);
+    expect(selected.route_id).toBe('turn-north-with-lanes');
+    const segments = extractCruiseLaneSegments(selected);
+    expect(segments).toHaveLength(1);
+    expect(segments[0].approachBearingDeg).not.toBeNull();
+    expect(segments[0].approachBearingDeg!).toBeLessThan(10);
+    // Reversed (left -> right): LEFT | UTURN | LEFT+RIGHT
+    expect(segments[0].lanes.map((l) => l.directions)).toEqual([
+      ['LEFT'],
+      ['UTURN'],
+      ['LEFT', 'RIGHT'],
+    ]);
+  });
+});
+
+describe('CruiseLaneTracker (v3.2.6 1 Hz progression, eviction, and same-road hold)', () => {
+  it('advances across cached intersections, evicts behind/turn-off, protects red-light standstill, and holds same-road empty refresh', () => {
+    const tracker = new CruiseLaneTracker();
+    // Two intersections heading North (bearing 0 deg) along lng=120.860
+    const seg1 = {
+      lanes: [{ directions: ['LEFT' as const] }, { directions: ['STRAIGHT' as const] }],
+      showLat: 31.26,
+      showLng: 120.86,
+      hideLat: 31.2615, // ~167 m north of 31.2600
+      hideLng: 120.86,
+      guideLat: 31.2615,
+      guideLng: 120.86,
+      approachBearingDeg: 0,
+      fallbackDistM: 167,
+    };
+    const seg2 = {
+      lanes: [{ directions: ['STRAIGHT' as const] }, { directions: ['RIGHT' as const] }],
+      showLat: 31.2635,
+      showLng: 120.86,
+      hideLat: 31.265, // ~556 m north of 31.2600 (~389 m north of 31.2615)
+      hideLng: 120.86,
+      guideLat: 31.265,
+      guideLng: 120.86,
+      approachBearingDeg: 0,
+      fallbackDistM: 556,
+    };
+
+    const startState = {
+      nowMs: 10_000,
+      carLatGcj02: 31.2602,
+      carLngGcj02: 120.86,
+      speedMps: 10,
+      hasSpeed: true,
+      bearingDeg: 0,
+      hasBearing: true,
+    };
+    tracker.onRefresh([seg1, seg2], startState);
+    expect(tracker.resolveLanes(startState)).toEqual(seg1.lanes);
+
+    // Waiting at red light (< 1.5 m/s) with bearing jittering to 180 deg must NOT evict seg1
+    expect(
+      tracker.resolveLanes({
+        ...startState,
+        nowMs: 15_000,
+        carLatGcj02: 31.2612,
+        speedMps: 0,
+        bearingDeg: 180,
+      }),
+    ).toEqual(seg1.lanes);
+
+    // Transient empty refresh while still heading North on the same road (< 40 deg, <= 45 s) keeps seg1
+    const prePassState = {
+      ...startState,
+      nowMs: 25_000,
+      carLatGcj02: 31.2611,
+      bearingDeg: 8,
+    };
+    tracker.onRefresh([], prePassState);
+    expect(tracker.resolveLanes(prePassState)).toEqual(seg1.lanes);
+
+    // Car drives ~45 m past seg1 stop line heading North -> seg1 evicted, smoothly advances to seg2!
+    const pastSeg1State = {
+      ...startState,
+      nowMs: 30_000,
+      carLatGcj02: 31.2619,
+      bearingDeg: 0,
+    };
+    expect(tracker.resolveLanes(pastSeg1State)).toEqual(seg2.lanes);
+
+    // Car turns East (bearing 90 deg, >= 65 deg off approachBearing 0) -> seg2 immediately evicted
+    const turnedEastState = {
+      ...startState,
+      nowMs: 35_000,
+      carLatGcj02: 31.262,
+      carLngGcj02: 120.8605,
+      bearingDeg: 90,
+    };
+    expect(tracker.resolveLanes(turnedEastState)).toEqual([]);
+  });
 });
 
 describe('TrafficLightResolver', () => {
@@ -198,15 +362,25 @@ describe('CruiseRequestPolicy & ServiceFailurePolicy', () => {
       reason: 'due',
     });
 
+    // Turn early refresh: >= 8s, >= 40m, heading diff >= 45 deg triggers before 30s
+    const straightShort = sampleAt(31.23, 121.4708, 40); // ~76m east, same 90 deg heading
+    expect(policy.shouldRequest(40_000, straightShort, true).request).toBe(false);
+    const turnedEnough = { ...sampleAt(31.2306, 121.4706, 40), bearingDeg: 10 }; // ~88m, 80 deg turn
+    expect(policy.shouldRequest(40_000, turnedEnough, true)).toEqual({
+      request: true,
+      detection: false,
+      reason: 'turn',
+    });
+
     // 302 quota trips 15min backoff and survives resetSession
-    expect(policy.onResponse(31_000, 302)).toBe(true);
+    expect(policy.onResponse(40_000, 302)).toBe(true);
     policy.resetSession();
-    expect(policy.shouldRequest(32_000, moving, false)).toEqual({
+    expect(policy.shouldRequest(41_000, moving, false)).toEqual({
       request: false,
       detection: false,
       reason: 'quota',
     });
-    expect(policy.quotaRemainingMs(32_000)).toBe(15 * 60_000 - 1_000);
+    expect(policy.quotaRemainingMs(41_000)).toBe(15 * 60_000 - 1_000);
   });
 
   it('ServiceFailurePolicy checks quota words before status 401 and computes backoff', () => {

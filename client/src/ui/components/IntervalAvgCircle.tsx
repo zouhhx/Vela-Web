@@ -15,6 +15,17 @@ export interface IntervalAvgCircleProps {
   limit: number | null;
   diameter?: number;
   colors: SlmColors;
+  visible?: boolean;
+}
+
+export function shouldIntervalAvgContinueRaf(params: {
+  visible: boolean;
+  reduced: boolean;
+  severe: boolean;
+  settled: boolean;
+}): boolean {
+  if (!params.visible) return false;
+  return (!params.reduced && params.severe) || !params.settled;
 }
 
 /**
@@ -27,10 +38,12 @@ export function IntervalAvgCircle({
   limit,
   diameter = 128,
   colors,
+  visible = true,
 }: IntervalAvgCircleProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const numberRef = useRef<HTMLDivElement | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
+  const sleepRef = useRef<(() => void) | null>(null);
 
   const over = state === 'OVER' || state === 'SEVERE';
   const severe = state === 'SEVERE';
@@ -46,6 +59,7 @@ export function IntervalAvgCircle({
     severe,
     diameter,
     colors,
+    visible,
   });
 
   useEffect(() => {
@@ -55,13 +69,18 @@ export function IntervalAvgCircle({
     a.severe = severe;
     a.diameter = diameter;
     a.colors = colors;
-    if (prefersReducedMotion()) {
+    a.visible = visible;
+    if (prefersReducedMotion() || !visible) {
       a.frac = targetFrac;
       a.vel = 0;
       a.overT = a.targetOver;
     }
-    wakeRef.current?.();
-  }, [targetFrac, over, severe, diameter, colors]);
+    if (visible) {
+      wakeRef.current?.();
+    } else {
+      sleepRef.current?.();
+    }
+  }, [targetFrac, over, severe, diameter, colors, visible]);
 
   useEffect(() => {
     let rafId: number | null = null;
@@ -69,9 +88,10 @@ export function IntervalAvgCircle({
 
     const draw = (now: number) => {
       rafId = null;
+      const a = animRef.current;
+      if (!a.visible) return;
       const dtSec = Math.max(0, Math.min(0.05, (now - lastTs) / 1000));
       lastTs = now;
-      const a = animRef.current;
       const reduced = prefersReducedMotion();
       let fracSettled = true;
       let overSettled = true;
@@ -131,22 +151,40 @@ export function IntervalAvgCircle({
         }
       }
 
-      if ((!reduced && a.severe) || !fracSettled || !overSettled) {
+      if (
+        shouldIntervalAvgContinueRaf({
+          visible: a.visible,
+          reduced,
+          severe: a.severe,
+          settled: fracSettled && overSettled,
+        })
+      ) {
         rafId = window.requestAnimationFrame(draw);
       }
     };
 
+    const sleep = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const wake = () => {
-      if (rafId !== null) return;
+      if (!animRef.current.visible || rafId !== null) return;
       lastTs = performance.now();
       rafId = window.requestAnimationFrame(draw);
     };
 
     wakeRef.current = wake;
-    wake();
+    sleepRef.current = sleep;
+    if (animRef.current.visible) {
+      wake();
+    }
     return () => {
       wakeRef.current = null;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      sleepRef.current = null;
+      sleep();
     };
   }, []);
 

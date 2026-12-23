@@ -1,6 +1,6 @@
 # BUG_TRACKER.md — Velora Web 平台硬边界、已知局限与待验证项
 
-> 基线：**v0.2.0 / M4 收尾与红队加固基线（2026-12-16，`9de1dbf`）**；对标 Android：**v3.1.1 / versionCode 40**。
+> 基线：**v0.2.0 / 巡航车道与 CE-011/CE-013 基线（2026-12-23）**；对标 Android：**v3.1.1 主基线 + v3.2.6 巡航车道/布局**。
 > 状态：⛔ 平台/服务硬边界（不可按 Bug 处理）；ℹ️ 已知局限；⬜ 尚未实现；🟡 待真机/实车验证；✅ 已确认（必注明证据等级）。
 
 ---
@@ -16,7 +16,7 @@
 | **WEB-B05 无 Web 端实时导航 SDK** | ⛔ 外部边界 | 百度不提供 Web 端 Turn-by-Turn 导航引导 SDK；当前及后续均不手搓网页实时导航，如需导航走大地图顶栏「去导航」外跳原生地图 App。 |
 | **WEB-B06 超视距与红绿灯试用已过期** | ⛔ 外部服务状态 | 截至 2026-12-10，当前账号的超视距 WS 与红绿灯服务已过期，无法获取真实道路限速与实时红绿灯（仅模拟模式可见）；服务端默认通过 `ENABLE_RESERVED_PROXIES=false` 关闭 `/ws/horizon` 与 `/api/lamp/*` 公网暴露，待更换有效 AK 并补齐前端连接层后再开启。 |
 | **WEB-B07 HTTP 巡航无道路限速字段** | ℹ️ 接口事实（已实测） | 2026-12-10 实测 2 次回包证实 `api_cruise/v1/detection` 不含任何道路级限速字段；按「限速对象三分」与「提示/警示分离」原则，纯 HTTP 下道路限速牌隐藏，电子眼自身限速仍可驱动胶囊与超速标红/红光。 |
-| **WEB-B08 巡航车道线不可用** | ⛔ 商务边界 | 与 Android 一致，百度车信商业收费不采购，不展示巡航车道。 |
+| **WEB-B08 超视距商业车道通道未开通（HTTP 巡航车道已接入）** | ℹ️ 边界纠偏（2026-12-23） | 商业收费受限的仅是超视距 WS `lane_arrow`；2026-12-23 百度端真车实测已证实免费 HTTP `/api_cruise/v1/detection|refresh` 在 `steps[].guidance.visual_instructions[].lane_info[]` 持续下发沿途多路口车道数据（顶层 `route.lane_info` 恒空）。Web 端已接入 `CruiseLaneTracker` + `LaneGuide`，实车表现【未验证】。 |
 | **WEB-B09 Geolocation 缺少卫星数与来源类型** | ℹ️ 平台局限 | 浏览器 `GeolocationCoordinates` 不暴露卫星颗数与 `GPS/NETWORK` 源，低速或静止时 `speed`/`heading` 常为 `null`，无法像 Android 一样按卫星数做硬过滤。 |
 | **WEB-B10 Web Audio 无法精细申请 `MAY_DUCK`** | ℹ️ 平台局限 | iOS Safari 播放零百离线 WAV 时可能暂停车机蓝牙/CarPlay 音乐而非像原生那样压低音量，属浏览器能力上限。 |
 | **WEB-B11 浏览器沙箱禁止读取手机已装 App 列表** | ⛔ 平台硬边界 | 无论 iOS Safari 还是 Android Chrome，网页均无权限枚举已安装导航软件；「去导航」在 iOS 提供 Apple 地图 / 高德 / 百度入口，在 Android 优先通过 `geo:` 由系统弹出已装导航选择器。 |
@@ -33,7 +33,7 @@
 
 | 项 | 状态 | 待验证内容 |
 |---|---|---|
-| **WEB-V01 巡航仪表排版与动画流畅度** | 🟡 待真机验证（桌面模拟与安全区几何单测已通） | iPhone Safari 与主屏幕 PWA 下 160 km/h 表盘弹簧跟手度、动态限速牌无裁切、底部胶囊三档自适应与安全区防重叠（`9de1dbf`）、区间测速 `>500m`/`≤500m` 文案切换、深浅色切换 |
+| **WEB-V01 巡航仪表排版与动画流畅度** | 🟡 待真机验证（桌面模拟与安全区/CE-013 几何单测已通） | iPhone Safari 与主屏幕 PWA 下 160 km/h 表盘弹簧跟手度、动态限速牌无裁切、巡航 `LaneGuide` 清晰度与 CE-013 底部三档自适应（常规单/双非均速组件进 `SPACIOUS`、四项极限并发防重叠）、CE-011 隐藏态停帧/恢复无闪烁、区间测速 `>500m`/`≤500m` 文案切换、深浅色切换 |
 | **WEB-V02 全屏四边红光闪烁与触摸穿透** | 🟡 待真机验证（桌面模拟已通） | `SevereEdgeGlow` 在 Safari 与 PWA 全屏下呼吸流畅、`pointer-events: none` 不阻挡任何按钮与手势、非超速时 0 CPU/GPU |
 | **WEB-V03 零百加速模拟流程与 5 音色离线试听** | 🟡 待真机验证（桌面模拟与静止 `speed===null` 单测已通） | 进页即自动待命（含 iOS 静止 `speed === null` 适配）、点击「零百加速」同步预解锁 `AudioContext` 后不二次点击也能正常播报 60/100 离线 WAV（默认冰糖）、历史展开与单删二次确认、断网后 PWA 离线可用 |
 | **WEB-V04 Screen Wake Lock 常亮与切后台恢复** | 🟡 待真机验证 | iPhone（iOS 16.4+）常亮生效、锁屏或切微信后返回前台自动续锁、拒绝缓发旧点（`ageMs` 双时钟）并清理陈旧道路快照与地图蓝点 |
@@ -45,7 +45,7 @@
 | 项 | 状态 | 待验证内容 |
 |---|---|---|
 | **WEB-R01 iPhone Safari 实车 GPS 定位质量与车速流畅度** | 🟡【未验证】 | 真实行车中 `watchPosition` 更新频率（是否稳定 ~1 Hz）、`accuracy` 阈值标定、`speed`/`heading` 在起步/低速/高架/隧道的表现与 2.5s 防闪断 hold |
-| **WEB-R02 纯 HTTP 巡航真实测速电子眼与区间测速** | 🟡【未验证】 | 实车经过固定测速（`type=1`）与区间测速（`type=5/9`）路段：确认 `camera_list` 携带真实 `speed_limit`、`53` 非测速过滤、`PassedCameraTracker` 过点淘汰、电子眼自身限速驱动标红与全屏红光闪烁 |
+| **WEB-R02 纯 HTTP 巡航真实测速电子眼、区间测速与巡航车道** | 🟡【未验证】 | 实车经过固定测速（`type=1`）、区间测速（`type=5/9`）及多车道信号灯路口：确认 `camera_list` 携带真实 `speed_limit`、`53` 非测速过滤、`PassedCameraTracker` 过点淘汰、电子眼自身限速驱动标红与全屏红光闪烁；确认 `steps[].guidance.visual_instructions[].lane_info[]` 左右顺序、`CruiseLaneTracker` 1Hz 推进/过线与转弯即时消除/同路抗闪断及转弯提前刷新 |
 | **WEB-R03 零百加速实车精度与终点容差** | 🟡【未验证】 | iPhone Safari 1 Hz GPS 0–100 成绩表现、听到「一百」松油门/电车动能回收与 `12 km/h` 终点容差匹配、实车振动下加速度计误触率 |
 | **WEB-R04 车载蓝牙 / CarPlay 播放零百离线语音** | 🟡【未验证】 | 蓝牙闲置唤醒是否吞字、播放 WAV 时对车机音乐的影响（暂停还是混音） |
 | **WEB-R05 长时公网 HTTPS 运行与发热耗电** | 🟡【未验证】 | 连续行车 30–60 分钟 iPhone 发热、掉电、Safari 内存回收与 Wake Lock 稳定性 |

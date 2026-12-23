@@ -9,6 +9,7 @@ import { IntervalEngine } from '../domain/intervalEngine';
 import {
   type CameraType,
   type IntervalSnapshot,
+  type Lane,
   type OverSpeedState,
   type TrafficLightInfo,
   createDefaultServiceStatus,
@@ -44,13 +45,13 @@ export const CRUISE_DEMO_STEPS: readonly CruiseDemoStep[] = [
   { id: 'plain_overspeed', stageNumber: 2, title: '普通路段超速（无电子眼）', durationMs: 4_500 },
   { id: 'point_camera_over', stageNumber: 3, title: '单点电子眼 · 轻度超速', durationMs: 5_000 },
   { id: 'point_camera_severe', stageNumber: 4, title: '单点电子眼 · 严重超速', durationMs: 5_500 },
-  { id: 'single_light_flip', stageNumber: 5, title: '单方向红绿灯翻相', durationMs: 5_500 },
-  { id: 'limit40_multi_light', stageNumber: 6, title: '限速 40 · 多方向红绿灯', durationMs: 5_500 },
+  { id: 'single_light_flip', stageNumber: 5, title: '单方向红绿灯翻相 · 巡航车道', durationMs: 5_500 },
+  { id: 'limit40_multi_light', stageNumber: 6, title: '限速 40 · 多方向红绿灯与组合车道', durationMs: 5_500 },
   { id: 'interval_approach', stageNumber: 7, title: '进入区间测速前', durationMs: 4_500 },
   { id: 'interval_inside_normal', stageNumber: 8, title: '区间测速中 · 均速正常', durationMs: 4_000 },
   { id: 'interval_inside_over', stageNumber: 8, title: '区间测速中 · 均速轻度超速', durationMs: 4_000 },
   { id: 'interval_inside_severe', stageNumber: 8, title: '区间测速中 · 均速严重超速', durationMs: 4_500 },
-  { id: 'max_density_concurrent', stageNumber: 9, title: '并发排布（均速 + 多灯 + 胶囊）', durationMs: 6_000 },
+  { id: 'max_density_concurrent', stageNumber: 9, title: '并发排布（均速 + 车道 + 多灯 + 胶囊）', durationMs: 6_000 },
   { id: 'interval_exit_clean', stageNumber: 10, title: '高速 120 限速 · 退场', durationMs: 4_200 },
 ];
 
@@ -125,7 +126,7 @@ function multiDirectionLight(anchorEpochMs: number): TrafficLightInfo {
 }
 
 /**
- * 1:1 port of Android CruiseDemoScenario.kt (10-stage timeline, without cruise lanes).
+ * 1:1 port of Android CruiseDemoScenario.kt (10-stage timeline, including cruise lanes).
  * Drives production classifyOverspeed, IntervalEngine, formatDistance, and isCruiseSevereAlertActive.
  */
 export function buildCruiseDemoFrame(
@@ -156,6 +157,7 @@ export function buildCruiseDemoFrame(
   let cameraDistText = '';
   let cameraLabel = '';
   let cameraLimit: number | null = null;
+  let lanes: Lane[] = [];
   let trafficLight: TrafficLightInfo | null = null;
   let interval: IntervalSnapshot = createEmptyIntervalSnapshot();
   let intervalLimit: number | null = null;
@@ -195,6 +197,11 @@ export function buildCruiseDemoFrame(
       break;
     case 'single_light_flip':
       speedKmh = 54;
+      lanes = [
+        { directions: ['LEFT'] },
+        { directions: ['STRAIGHT'] },
+        { directions: ['STRAIGHT', 'RIGHT'] },
+      ];
       trafficLight = {
         distanceM: 140.0,
         timestampMs: stepAnchorEpochMs,
@@ -209,6 +216,12 @@ export function buildCruiseDemoFrame(
     case 'limit40_multi_light':
       speedKmh = 38;
       roadLimit = 40;
+      lanes = [
+        { directions: ['UTURN'] },
+        { directions: ['LEFT'] },
+        { directions: ['LEFT', 'STRAIGHT', 'RIGHT'] },
+        { directions: ['RIGHT'] },
+      ];
       trafficLight = multiDirectionLight(stepAnchorEpochMs);
       break;
     case 'interval_approach': {
@@ -309,6 +322,12 @@ export function buildCruiseDemoFrame(
       cameraLabel = intervalInsideLabel(intervalRemainingM(interval));
       cameraDistText = formatDistance(intervalRemainingM(interval));
       cameraLimit = INTERVAL_LIMIT_KMH;
+      lanes = [
+        { directions: ['LEFT'] },
+        { directions: ['STRAIGHT'] },
+        { directions: ['STRAIGHT'] },
+        { directions: ['RIGHT'] },
+      ];
       trafficLight = multiDirectionLight(stepAnchorEpochMs);
       break;
     }
@@ -345,6 +364,7 @@ export function buildCruiseDemoFrame(
     cameraDistText,
     cameraLabel,
     cameraLimit,
+    lanes,
     trafficLight,
     interval,
     intervalLimit,

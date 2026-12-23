@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.2.0 / Vela 品牌与首屏提速基线（2026-12-21）**；对标 Android：**v3.1.1 / versionCode 40（commit `91d5912`）**。
+> 基线：**v0.2.0 / Vela 巡航车道与 CE-011/CE-013 加固基线（2026-12-23）**；对标 Android：**v3.1.1 主基线 + v3.2.6 巡航车道与布局分档**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -30,7 +30,7 @@
 - **背景**：因 iOS 原生开发需 Apple 开发者账号，决定先基于公网 HTTPS 部署做 iPhone Safari / PWA 版 Velora；同时先行修正并发布了 Android v3.1.1（确立「提示与警示彻底划清」、巡航全屏红光闪烁、移除超速提示音），随后在写 `web/` 代码前先行建立对标 `project-docs/` 的长期文档体系。
 - **实际产出**：
   1. 完成 iPhone Safari / PWA 功能可行性评估并确认第一版选 **方案 A**（巡航仪表 + 零百加速与离线语音 + 设置 + 隐藏模拟模式；舍弃内置导航、第一版不做地图、无超速提示音）。
-  2. 经用户同意，使用本机 `horizon.ak` 对 `https://api.map.baidu.com/api_cruise/v1/detection` 发起 **2 次**合成轨迹请求，核实 `status=0`、真实下发 `camera_list`（19 / 13 条）且确认无道路限速字段与 `lane_info=0`。
+  2. 经用户同意，使用本机 `horizon.ak` 对 `https://api.map.baidu.com/api_cruise/v1/detection` 发起 **2 次**合成轨迹请求，核实 `status=0`、真实下发 `camera_list`（19 / 13 条）且确认无道路限速字段与顶层 `route.lane_info=0`（*2026-12-23 实车纠偏：百度 HTTP 巡航实际在 `steps[].guidance.visual_instructions[].lane_info[]` 免费下发沿途路口车道，早期仅检查了顶层 `route.lane_info` 导致误判，已在 §3.12 完整接入*）。
   3. 在 `<工作区>/web/docs/` 下建立 8 份长期知识文档（`README.md`、`HANDOFF.md`、`PRODUCT_REQUIREMENTS.md`、`DECISIONS_AND_BOUNDARIES.md`、`ARCHITECTURE.md`、`IMPLEMENTATION_STATUS.md`、`BUG_TRACKER.md`、`OPEN_QUESTIONS.md`），未改动任何 Android 目录，未编写 `web/` 源码。
 - **验证状态**：
   - **【接口实测】**：HTTP 巡航 `api_cruise/v1/detection` 2 次请求 `status=0` 返回真实 `camera_list`（注：2 次均为城市普通道路 `type=2/3/10`，未直接目击 `type=1/5/9` 携带 `speed_limit` 样本）。
@@ -184,3 +184,29 @@
   - **【代码与资产确认】**：`server/` 与 `client/` `typecheck` + `build` 零错误，3 张 PNG 尺寸与 24-bit 不透明白底核验通过；
   - **【单测确认】**：`server/` 14/14 + `client/` 56/56，合计 **70/70 全绿**；
   - **【未验证】**：真机浏览器与 iOS/Android 主屏幕 PWA 安装后的新图标与名称观感【未验证】。
+
+### 3.11 CE-011 隐藏态动画与定时器门控（2026-12-23）
+
+- **背景**：对照跨端问题台账 `CE-011`，常驻底层主页 `CruiseContent` 在大地图展开稳态或子页（设置、零百、模拟演示等）覆盖时仍保持挂载，未向内部 `SpeedGauge`、`LimitSign`、`IntervalAvgCircle` 与 `TrafficLightCapsule` 透传可见性，导致未锁速呼吸/严重超速红闪 rAF、250ms 红绿灯倒计时与黄闪无限 CSS 动画在隐藏态持续空转；同时大地图顶栏常驻的第二个 `TrafficLightCapsule` 也缺活跃态门控。
+- **实际改动**：
+  1. **可见性透传与层活跃度收敛（`App.tsx`、`MapTransitionLayer.tsx`、`CruiseContent.tsx`）**：`App` 将 `shellVisible = activeEntries.length === 0` 传入 `MapTransitionLayer`；抽出纯函数 `resolveMapLayerActivity` 分别产出 `cruiseVisible`（大地图展开淡出过渡期保持存活，稳态 `mapSettled` 或子页覆盖后暂停，收起/返回瞬间恢复）与 `mapChromeActive`（仅大地图展开且无子页覆盖时激活），分别透传给主页 `CruiseContent` 与大地图顶栏 `TrafficLightCapsule`；
+  2. **隐藏态停帧与恢复对齐（`SpeedGauge.tsx`、`LimitSign.tsx`、`IntervalAvgCircle.tsx`）**：新增 `visible` 属性与纯判断函数 `shouldSpeedGaugeContinueRaf` / `shouldIntervalAvgContinueRaf`，隐藏时立即取消在途 rAF 并将内部动画目标同步归位，切回可见时首帧即刻绘制最新状态无旧值闪烁；
+  3. **红绿灯停表不清空行（`TrafficLightCapsule.tsx`）**：新增 `active` 属性与 `shouldTrafficLightTick`，`active === false` 时停止 `250ms` `setInterval` 并移除 `.slm-flashing-yellow` 无限动画但不清空已解析行，恢复 `active === true` 时立即按当前墙钟刷新；
+  4. **单测与台账同步（`mapAndNav.test.ts`、`CROSS_END_REGISTRY.md`）**：新增 3 项单测覆盖层活跃度状态机、rAF 门控与红绿灯停表保行行为，并更新跨端台账 Web 列。
+- **验证状态**：
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误；
+  - **【单测确认】**：`client/` 59/59 + `server/` 14/14，合计 **73/73 全绿**；
+  - **【未验证】**：真机展开大地图与子页切换的能耗与过渡表现【未验证】。
+
+### 3.12 巡航态车道展示（对齐 Android v3.2.6）与 CE-013 底部三档分档重构（2026-12-23）
+
+- **背景**：2026-12-23 百度端真车实测确认免费 HTTP 巡航（`/api_cruise/v1/detection|refresh`，参数 `ext_info=20` 与 Web 现行服务端白名单完全一致）会在 `result.routes[i].steps[].guidance.visual_instructions[].lane_info[]` 下发准确的多路口车道数据；同时跨端台账 `CE-013` 指出 `resolveCruiseLowerMetrics` 的 `belowHeight < 225` 一刀切会把常见直屏手机的单/双底部组件误压入 `COMPACT` 档。本轮一并补齐 Web 端巡航车道全链路并修复 `CE-013`。
+- **实际改动**：
+  1. **多路口车道解析与顺向路由校验（`models.ts`、`baiduMappers.ts`、`roadDataMerger.ts`）**：新增 `CruiseLaneSegment` 缓存整条预测路线的沿途路口（保留 `position`/`hide_position`/`vi.position` 与间距 `≥15m` 的 `approachBearingDeg`），继续反转 `lanes`（右→左 转为 左→右）并忽略盲猜 `highlight`；新增 `selectHeadingAlignedRoute` 按 `steps[].path` 起始段航向校验多候选路由，严禁从交叉支路候选借用车道；
+  2. **1Hz 车道跟踪与轨迹/刷新对齐（`cruiseLaneTracker.ts`、`cruiseRequestPolicy.ts`、`cruiseProvider.ts`）**：新增 `CruiseLaneTracker`（500m 展示上限、按停止线选下一路口、行驶 `≥1.5 m/s` 时停止线落车后 `>20m` 且 `≥110°` 或偏航 `≥65°` 即时淘汰、静止 `<1.5 m/s` 防误消、同直路 `<40°`/`≤45s` 空回包平滑保留），在 `WebCruiseProvider` 中即使 `camera_list` 为空也 1Hz 推进；`CruiseRequestPolicy` 新增转弯提前刷新（`≥5 km/h`、`≥8s`、`≥40m`、航向差 `≥45°`）；`point_list` 上限收紧至 12 点并实现转弯 `≥50°` 满 3 点裁剪旧路点（`pruneTrackAfterTurn`）；
+  3. **巡航 `LaneGuide` 与 CE-013 布局重构（`LaneGuide.tsx`、`CruiseLayoutMetrics.ts`、`cruiseUiState.ts`、`CruiseContent.tsx`、`cruiseDemoScenario.ts`）**：落地白底黑箭头等权巡航车道卡片（按 CE-004 落实 `FORK_BOTH` `1.28:1` 宽画布、`armY=0.57`、`h*0.105` 描边与三向单格最小宽 `iconWidth+14`）；重构 `resolveCruiseLowerMetrics` 去除 `<225` 一刀切，按实际槽位数与 `showAvg` 分档，使 360×780 / 390×844 常见手机单/双非均速组件进 `SPACIOUS`（车道 `68×58 / 58×50 / 48×42`、`0.64` 箭头占比）并守住四项极限并发不裁切；同步接入隐藏 7 连点 10 段演示剧本；
+  4. **单测与文档/台账同步（`baiduAndPolicy.test.ts`、`cruiseDemoAndLayout.test.ts`、`mapAndNav.test.ts`、`docs/`、`CROSS_END_REGISTRY.md`）**：新增 5 组单测覆盖顺向路由校验、`CruiseLaneTracker` 状态机、转弯提前刷新、12 点转弯裁点、无电子眼 1Hz 车道推进、CE-013 三档与 `LaneGuide` `FORK_BOTH` 渲染，并更正各文档中关于“HTTP 巡航无车道”的旧结论。
+- **验证状态**：
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号维持 `0.2.0`，全量零密钥/零绝对路径/目录隔离核验通过；
+  - **【单测确认】**：`client/` 64/64 + `server/` 14/14，合计 **78/78 全绿**；
+  - **【未验证】**：Web 端巡航车道真机视觉观感、CE-013 常规与极限并发排版真机实测及实车 1Hz 车道推进/过线消除/转弯提前刷新均维持【未验证】。

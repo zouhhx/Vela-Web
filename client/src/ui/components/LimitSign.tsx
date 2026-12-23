@@ -85,6 +85,7 @@ export interface GaugeWithSignProps {
   signSize: number;
   safePad?: number;
   colors: SlmColors;
+  visible?: boolean;
 }
 
 /**
@@ -100,9 +101,12 @@ export function GaugeWithSign({
   signSize,
   safePad = 18,
   colors,
+  visible = true,
 }: GaugeWithSignProps) {
   const signWrapRef = useRef<HTMLDivElement | null>(null);
   const wakeRef = useRef<(() => void) | null>(null);
+  const sleepRef = useRef<(() => void) | null>(null);
+  const syncPosRef = useRef<(() => void) | null>(null);
   const lastValidLimitRef = useRef<number>(limit && limit > 0 ? limit : 80);
   if (limit && limit > 0) {
     lastValidLimitRef.current = limit;
@@ -115,18 +119,25 @@ export function GaugeWithSign({
     targetAngle,
     gaugeSize,
     signSize,
+    visible,
   });
 
   useEffect(() => {
     animRef.current.targetAngle = targetAngle;
     animRef.current.gaugeSize = gaugeSize;
     animRef.current.signSize = signSize;
-    if (prefersReducedMotion()) {
+    animRef.current.visible = visible;
+    if (prefersReducedMotion() || !visible) {
       animRef.current.angle = targetAngle;
       animRef.current.vel = 0;
     }
-    wakeRef.current?.();
-  }, [targetAngle, gaugeSize, signSize]);
+    if (visible) {
+      syncPosRef.current?.();
+      wakeRef.current?.();
+    } else {
+      sleepRef.current?.();
+    }
+  }, [targetAngle, gaugeSize, signSize, visible]);
 
   useEffect(() => {
     let rafId: number | null = null;
@@ -146,9 +157,10 @@ export function GaugeWithSign({
 
     const tick = (now: number) => {
       rafId = null;
+      const a = animRef.current;
+      if (!a.visible) return;
       const dtSec = Math.max(0, Math.min(0.05, (now - lastTs) / 1000));
       lastTs = now;
-      const a = animRef.current;
       let settled = true;
       if (!prefersReducedMotion()) {
         const res = stepSpring(a.angle, a.vel, a.targetAngle, SLM_MOTION.gaugeSpring, dtSec);
@@ -157,23 +169,36 @@ export function GaugeWithSign({
         settled = res.settled;
       }
       applyTransform();
-      if (!settled) {
+      if (a.visible && !settled) {
         rafId = window.requestAnimationFrame(tick);
       }
     };
 
+    const sleep = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const wake = () => {
-      if (rafId !== null) return;
+      if (!animRef.current.visible || rafId !== null) return;
       lastTs = performance.now();
       rafId = window.requestAnimationFrame(tick);
     };
 
+    syncPosRef.current = applyTransform;
     wakeRef.current = wake;
+    sleepRef.current = sleep;
     applyTransform();
-    wake();
+    if (animRef.current.visible) {
+      wake();
+    }
     return () => {
+      syncPosRef.current = null;
       wakeRef.current = null;
-      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      sleepRef.current = null;
+      sleep();
     };
   }, []);
 
@@ -193,6 +218,7 @@ export function GaugeWithSign({
         hasSpeed={hasSpeed}
         diameter={gaugeSize}
         colors={colors}
+        visible={visible}
       />
       <div
         ref={signWrapRef}

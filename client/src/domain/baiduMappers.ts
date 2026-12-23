@@ -1,6 +1,12 @@
 import { haversineM, wgs84ToGcj02 } from './coordUtil';
 import {
+  CRUISE_LANE_APPROACH_MIN_SPAN_M,
+  CRUISE_LANE_MIN_MOVING_SPEED_MPS,
+  selectImmediateCruiseLanes,
+} from './cruiseLaneTracker';
+import {
   type CameraInfo,
+  type CruiseLaneSegment,
   type DirectionalTrafficLight,
   type GpsSample,
   type Lane,
@@ -14,10 +20,12 @@ import {
   trafficLightFlowFromRoadFlow,
   trafficLightStateFromLampStatus,
 } from './models';
+import { angleDiffDeg, bearingDegBetween } from './passedCameraTracker';
 
 const INTERVAL_START_TYPE = 5;
 const INTERVAL_END_TYPE = 9;
-const LANE_DISPLAY_RANGE_M = 500.0;
+const ROUTE_HEADING_MAX_DIFF_DEG = 45.0;
+const ROUTE_PATH_SPAN_MIN_M = 15.0;
 
 export interface BaiduLaneDirectionHighlight {
   direction?: number;
@@ -61,6 +69,7 @@ export interface BaiduGuidance {
 
 export interface BaiduStep {
   distance?: number;
+  path?: string;
   guidance?: BaiduGuidance | null;
 }
 
@@ -136,43 +145,124 @@ function mapBaiduLanes(rawLanes: BaiduLane[]): Lane[] {
   return out;
 }
 
-function laneInfoDistanceM(
-  info: BaiduLaneInfo,
-  extraPos: string | null | undefined,
-  gLat: number,
-  gLng: number,
-): number | null {
-  const candidates: number[] = [];
-  for (const raw of [info.position, info.hide_position, extraPos]) {
-    const pos = parsePosOrNull(raw);
-    if (pos) {
-      candidates.push(haversineM(gLat, gLng, pos.lat, pos.lng));
-    }
+function parseStepPathPoints(pathStr: string | null | undefined): Array<{ lng: number; lat: number }> {
+  if (!pathStr || !pathStr.trim()) return [];
+  const points: Array<{ lng: number; lat: number }> = [];
+  for (const token of pathStr.split(';')) {
+    const pt = parsePosOrNull(token);
+    if (pt) points.push(pt);
   }
-  if (candidates.length === 0) return null;
-  return Math.min(...candidates);
+  return points;
 }
 
-function selectCruiseLanes(route: BaiduRoute, gLat: number, gLng: number): Lane[] {
-  const candidates: Array<{ distM: number; lanes: Lane[] }> = [];
-  const consider = (
+/**
+ * Estimates the initial travel heading of a candidate route from `steps[].path`.
+ * Returns null if the route carries fewer than two points spanning >= 15 m.
+ */
+export function routeInitialBearingDeg(route: BaiduRoute): number | null {
+  let origin: { lng: number; lat: number } | null = null;
+  for (const step of route.steps ?? []) {
+    const pts = parseStepPathPoints(step.path);
+    for (const pt of pts) {
+      if (!origin) {
+        origin = pt;
+        continue;
+      }
+      if (haversineM(origin.lat, origin.lng, pt.lat, pt.lng) >= ROUTE_PATH_SPAN_MIN_M) {
+        return bearingDegBetween(origin.lat, origin.lng, pt.lat, pt.lng);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Selects the heading-aligned candidate route without ever borrowing lanes from cross-street branches.
+ * - When stationary or lacking valid bearing, always stays on `routes[0]`.
+ * - When moving with valid bearing, keeps `routes[0]` whenever its initial heading is aligned (<= 45 deg)
+ *   or unknown; only switches to an alternative candidate if `routes[0]` clearly diverges (> 45 deg)
+ *   and another candidate is strictly aligned with the vehicle heading.
+ */
+export function selectHeadingAlignedRoute(routes: BaiduRoute[], gps: GpsSample): BaiduRoute {
+  if (routes.length <= 1) return routes[0];
+  if (!gps.hasBearing || !gps.hasSpeed || gps.speedMps < CRUISE_LANE_MIN_MOVING_SPEED_MPS) {
+    return routes[0];
+  }
+
+  const primaryBearing = routeInitialBearingDeg(routes[0]);
+  if (primaryBearing === null) return routes[0];
+  const primaryDiff = angleDiffDeg(gps.bearingDeg, primaryBearing);
+  if (primaryDiff <= ROUTE_HEADING_MAX_DIFF_DEG) {
+    return routes[0];
+  }
+
+  let bestRoute = routes[0];
+  let bestDiff = primaryDiff;
+  for (let i = 1; i < routes.length; i++) {
+    const candidateBearing = routeInitialBearingDeg(routes[i]);
+    if (candidateBearing === null) continue;
+    const diff = angleDiffDeg(gps.bearingDeg, candidateBearing);
+    if (diff <= ROUTE_HEADING_MAX_DIFF_DEG && diff < bestDiff) {
+      bestDiff = diff;
+      bestRoute = routes[i];
+    }
+  }
+  return bestRoute;
+}
+
+/**
+ * Extracts all intersection lane segments along a selected route (primary path:
+ * `steps[].guidance.visual_instructions[].lane_info[]`, with top-level `route.lane_info[]` fallback).
+ */
+export function extractCruiseLaneSegments(route: BaiduRoute): CruiseLaneSegment[] {
+  const segments: CruiseLaneSegment[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushInfo = (
     info: BaiduLaneInfo,
-    extraPos: string | null | undefined,
+    guidePosRaw: string | null | undefined,
     fallbackDistM: number,
   ) => {
     const rawLanes = info.lanes ?? [];
     if (rawLanes.length === 0) return;
     const mappedLanes = mapBaiduLanes(rawLanes);
     if (mappedLanes.length === 0) return;
-    const distM = laneInfoDistanceM(info, extraPos, gLat, gLng) ?? fallbackDistM;
-    if (distM <= LANE_DISPLAY_RANGE_M) {
-      candidates.push({ distM, lanes: mappedLanes });
+
+    const showPos = parsePosOrNull(info.position);
+    const hidePos = parsePosOrNull(info.hide_position);
+    const guidePos = parsePosOrNull(guidePosRaw);
+    const stopPos = hidePos ?? guidePos;
+
+    let approachBearingDeg: number | null = null;
+    if (
+      showPos &&
+      stopPos &&
+      haversineM(showPos.lat, showPos.lng, stopPos.lat, stopPos.lng) >=
+        CRUISE_LANE_APPROACH_MIN_SPAN_M
+    ) {
+      approachBearingDeg = bearingDegBetween(showPos.lat, showPos.lng, stopPos.lat, stopPos.lng);
     }
+
+    const dedupAnchor = stopPos ?? showPos;
+    const key = dedupAnchor
+      ? `${Math.round(dedupAnchor.lat * 1e5)}|${Math.round(dedupAnchor.lng * 1e5)}|${mappedLanes.length}`
+      : `fallback|${fallbackDistM}|${mappedLanes.length}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+
+    segments.push({
+      lanes: mappedLanes,
+      showLat: showPos?.lat ?? null,
+      showLng: showPos?.lng ?? null,
+      hideLat: hidePos?.lat ?? null,
+      hideLng: hidePos?.lng ?? null,
+      guideLat: guidePos?.lat ?? null,
+      guideLng: guidePos?.lng ?? null,
+      approachBearingDeg,
+      fallbackDistM,
+    });
   };
 
-  for (const info of route.lane_info ?? []) {
-    consider(info, null, 0.0);
-  }
   for (const step of route.steps ?? []) {
     for (const vi of step.guidance?.visual_instructions ?? []) {
       const fallback =
@@ -180,14 +270,15 @@ function selectCruiseLanes(route: BaiduRoute, gLat: number, gLng: number): Lane[
           ? Number(vi.distance_to_origin)
           : Number.POSITIVE_INFINITY;
       for (const info of vi.lane_info ?? []) {
-        consider(info, vi.position, fallback);
+        pushInfo(info, vi.position, fallback);
       }
     }
   }
+  for (const info of route.lane_info ?? []) {
+    pushInfo(info, null, 0.0);
+  }
 
-  if (candidates.length === 0) return [];
-  candidates.sort((a, b) => a.distM - b.distM);
-  return candidates[0].lanes;
+  return segments;
 }
 
 function minBy<T>(items: T[], selector: (item: T) => number): T | null {
@@ -216,10 +307,11 @@ export function mapBaiduCruiseResponseToRoadData(
   if (resp.status !== 0) {
     return { ...createEmptyRoadData(), timestampMs: nowMs, isValid: false };
   }
-  const route = resp.result?.routes?.[0];
-  if (!route) {
+  const routes = resp.result?.routes ?? [];
+  if (routes.length === 0) {
     return { ...createEmptyRoadData(), timestampMs: nowMs, isValid: false };
   }
+  const route = selectHeadingAlignedRoute(routes, gps);
 
   const { lat: gLat, lng: gLng } = wgs84ToGcj02(gps.latitude, gps.longitude);
   const cameras: CameraInfo[] = [];
@@ -254,7 +346,8 @@ export function mapBaiduCruiseResponseToRoadData(
       ? nearestInterval.speedLimit
       : null;
 
-  const lanes = selectCruiseLanes(route, gLat, gLng);
+  const laneSegments = extractCruiseLaneSegments(route);
+  const lanes = selectImmediateCruiseLanes(laneSegments, gLat, gLng);
 
   return {
     ...createEmptyRoadData(),
@@ -267,6 +360,7 @@ export function mapBaiduCruiseResponseToRoadData(
     intervalSpeedLimit: intervalLimit,
     cameras,
     lanes,
+    laneSegments,
     cameraAhead: nearest !== null,
     cameraType: nearest?.type ?? 'OTHER',
     distanceToCameraM: nearest?.distanceM ?? 0.0,
