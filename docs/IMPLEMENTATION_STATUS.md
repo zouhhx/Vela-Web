@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.2.0 / Vela 巡航车道与 CE-011/CE-013 加固基线（2026-12-23）**；对标 Android：**v3.1.1 主基线 + v3.2.6 巡航车道与布局分档**。
+> 基线：**v0.3.0 / Vela 巡航车道与 CE-011/CE-013 加固基线（2026-12-23）**；对标 Android：**v3.1.1 主基线 + v3.2.6 巡航车道与布局分档**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -207,6 +207,6 @@
   3. **巡航 `LaneGuide` 与 CE-013 布局重构（`LaneGuide.tsx`、`CruiseLayoutMetrics.ts`、`cruiseUiState.ts`、`CruiseContent.tsx`、`cruiseDemoScenario.ts`）**：落地白底黑箭头等权巡航车道卡片（按 CE-004 落实 `FORK_BOTH` `1.28:1` 宽画布、`armY=0.57`、`h*0.105` 描边与三向单格最小宽 `iconWidth+14`）；重构 `resolveCruiseLowerMetrics` 去除 `<225` 一刀切，按实际槽位数与 `showAvg` 分档，使 360×780 / 390×844 常见手机单/双非均速组件进 `SPACIOUS`（车道 `68×58 / 58×50 / 48×42`、`0.64` 箭头占比）并守住四项极限并发不裁切；同步接入隐藏 7 连点 10 段演示剧本；
   4. **单测与文档/台账同步（`baiduAndPolicy.test.ts`、`cruiseDemoAndLayout.test.ts`、`mapAndNav.test.ts`、`docs/`、`CROSS_END_REGISTRY.md`）**：新增 5 组单测覆盖顺向路由校验、`CruiseLaneTracker` 状态机、转弯提前刷新、12 点转弯裁点、无电子眼 1Hz 车道推进、CE-013 三档与 `LaneGuide` `FORK_BOTH` 渲染，并更正各文档中关于“HTTP 巡航无车道”的旧结论。
 - **验证状态**：
-  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号维持 `0.2.0`，全量零密钥/零绝对路径/目录隔离核验通过；
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号升级至 `0.3.0`，全量零密钥/零绝对路径/目录隔离核验通过；
   - **【单测确认】**：`client/` 64/64 + `server/` 14/14，合计 **78/78 全绿**；
   - **【未验证】**：Web 端巡航车道真机视觉观感、CE-013 常规与极限并发排版真机实测及实车 1Hz 车道推进/过线消除/转弯提前刷新均维持【未验证】。

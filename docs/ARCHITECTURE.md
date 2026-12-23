@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.2.0 / Vela 品牌与首屏提速基线，与源码同步】**（2026-12-23）。
+> 状态：**【v0.3.0 / Vela 巡航车道与 CE-011/CE-013 基线，与源码同步】**（2026-12-23）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
@@ -37,7 +37,7 @@ server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
 ```text
 Velora-Web/
 ├── .gitignore                   # 独立忽略 node_modules / dist / .env / .env.* / coverage / *.tsbuildinfo / 日志与系统杂项
-├── docs/                        # 本长期知识库（8 份文档已同步至 v0.2.0 / M4 收尾基线）
+├── docs/                        # 本长期知识库（已同步至 v0.3.0 基线）
 ├── deploy/                      # Caddy + Node.js systemd 轻量部署模板（Caddyfile.example / velora-web.service.example / DEPLOY.md，不含 Docker Compose）
 ├── client/                      # 前端 PWA（Vite + React 19 + TypeScript + Vitest）
 │   ├── public/

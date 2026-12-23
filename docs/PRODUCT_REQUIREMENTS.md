@@ -1,6 +1,6 @@
 # PRODUCT_REQUIREMENTS.md — Velora Web 产品需求与功能取舍
 
-> 基线：**v0.2.0 / 巡航车道与 CE-011/CE-013 基线（对标 Android v3.1.1 主基线 + v3.2.6 巡航车道/布局）**；最后更新：**2026-12-23**。
+> 基线：**v0.3.0 / 巡航车道与 CE-011/CE-013 基线（对标 Android v3.1.1 主基线 + v3.2.6 巡航车道/布局）**；最后更新：**2026-12-23**。
 > 核心纪律：**Web 端功能严格以 Android 现有实际行为为准，不增加 Android 里没有的功能；保持极简少字；视觉 Token 直接复用 Android [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。**
 
 ---
@@ -54,7 +54,7 @@
 
 ---
 
-## 3. 当前验收状态（2026-12-23，v0.2.0）
+## 3. 当前验收状态（2026-12-23，v0.3.0）
 
 > 当前已完成 **M0–M4 全部代码、78 项 Vitest 单测、公网 HTTPS 上线、Android Chrome 实测打磨、红队审计加固、首屏提速、Vela 更名及巡航态车道/CE-011/CE-013 更新**；因目前无 iOS 设备且近期无车，iPhone Safari 真机与实车道路能力均如实保持【未验证】。
 

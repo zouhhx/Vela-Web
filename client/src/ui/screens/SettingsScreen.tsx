@@ -16,7 +16,7 @@ import type { SlmColors } from '../theme/tokens';
 
 const GITHUB_URL = 'https://github.com/zouhhx/Vela-Web';
 const GITHUB_LABEL = 'github.com/zouhhx/Vela-Web';
-const APP_VERSION = 'v0.2.0';
+const APP_VERSION = 'v0.3.0';
 const DEV_TAP_THRESHOLD = 7;
 const DEV_TAP_WINDOW_MS = 3_000;
 
