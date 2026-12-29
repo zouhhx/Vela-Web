@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.3.0 / Vela 巡航车道与 CE-011/CE-013 加固基线（2026-12-23）**；对标 Android：**v3.1.1 主基线 + v3.2.6 巡航车道与布局分档**。
+> 基线：**v0.3.1 / Vela 巡航配额、车道与车标补间加固基线（2026-12-29）**；对标 Android：**v3.1.1 主基线 + v3.2.10 巡航策略/车道/车标平滑**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -210,3 +210,16 @@
   - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号升级至 `0.3.0`，全量零密钥/零绝对路径/目录隔离核验通过；
   - **【单测确认】**：`client/` 64/64 + `server/` 14/14，合计 **78/78 全绿**；
   - **【未验证】**：Web 端巡航车道真机视觉观感、CE-013 常规与极限并发排版真机实测及实车 1Hz 车道推进/过线消除/转弯提前刷新均维持【未验证】。
+
+### 3.13 CE-024 配额收敛、CE-023 巡航车道去 500m 门控与 CE-019 车标纯显示层补间（2026-12-29）
+
+- **背景**：核对跨端台账新增 `CE-019`–`CE-024` 后，确认 Web 端存在三项可独立落地的实效问题：HTTP 巡航刷新过密易耗尽共用百度 AK 日配额（`CE-024`）、巡航车道 `500m` 门控出现过晚且非空缓存缺过期与偏航回退保护（`CE-023`）、以及大小地图定位蓝点按 1Hz GPS 回调瞬跳（`CE-019`）。
+- **实际改动**：
+  1. **CE-024 配额收敛（`cruiseRequestPolicy.ts`）**：常规移动间隔由 `30s` 收敛至 `60s`，`detectionStaleMs` 同步由硬编码 `60s` 放宽至 `120s`（防止每次 60s 常规刷新误退回 `/detection`），补齐高速档（`≥80 km/h`、`≥30s`、`≥800m`），转弯提前刷新收敛至 `≥15s / ≥80m / ≥50°`，静止无数据重试放宽至 `90s`；
+  2. **CE-023 巡航车道去门控与陈旧保护（`cruiseLaneTracker.ts`）**：取消 `500m` 硬截断（默认 `maxRangeM = Infinity`）令有效前方路口车道提前展示且跨 500m 零闪烁；新增非空缓存过期保护 `CRUISE_LANE_SEGMENT_MAX_AGE_MS = 150s`；缺失 `approachBearingDeg` 时回退 `cachedRoadBearingDeg` 校验偏航 `≥65°` 即时清除；将 `CRUISE_LANE_SAME_ROAD_HOLD_MAX_MS` 同步调至 `90s` 以匹配 60s 新刷新周期（仍严守 `<1.5 m/s` 等红灯不误消）；
+  3. **CE-019 纯显示层蓝点补间（`browseCarMarkerSmoother.ts`、`AMapView.tsx`、`BaiduMapView.tsx`、`MapTransitionLayer.tsx`）**：新增 `BrowseCarMarkerSmoother` 仅在地图渲染层做线性补间（仅 `0.8–200m` 且间隔 `≤5s` 平滑，耗时随 GPS 节拍自适应 `350–1500ms`，插值坐标绝不回流至车速/电子眼/车道或相机跟随逻辑），并联动 `shellVisible`、`document.hidden` 与 `prefers-reduced-motion` 在遮挡/切后台/减弱动态时立即停帧归位；
+  4. **单测与台账同步（`baiduAndPolicy.test.ts`、`mapAndNav.test.ts`、`CROSS_END_REGISTRY.md`）**：更新并新增 CE-024、CE-023 与 CE-019 单测，更新跨端台账 Web 列。
+- **验证状态**：
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号升级至 `0.3.1`；
+  - **【单测确认】**：`client/` 67/67 + `server/` 14/14，合计 **81/81 全绿**；
+  - **【未验证】**：实车配额消耗频率、去 500m 门控后的远距车道体验及大小地图蓝点补间观感均维持【未验证】。

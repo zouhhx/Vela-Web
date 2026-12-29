@@ -2,14 +2,15 @@ import { haversineM } from './coordUtil';
 import type { CruiseLaneSegment, Lane } from './models';
 import { angleDiffDeg, bearingDegBetween } from './passedCameraTracker';
 
-export const CRUISE_LANE_DISPLAY_RANGE_M = 500.0;
+export const CRUISE_LANE_DISPLAY_RANGE_M = Number.POSITIVE_INFINITY;
+export const CRUISE_LANE_SEGMENT_MAX_AGE_MS = 150_000;
 export const CRUISE_LANE_MIN_MOVING_SPEED_MPS = 1.5;
 export const CRUISE_LANE_BEHIND_MIN_DIST_M = 20.0;
 export const CRUISE_LANE_BEHIND_MIN_ANGLE_DEG = 110.0;
 export const CRUISE_LANE_TURN_OFF_MIN_DIST_M = 20.0;
 export const CRUISE_LANE_TURN_OFF_MIN_ANGLE_DEG = 65.0;
 export const CRUISE_LANE_SAME_ROAD_MAX_BEARING_DIFF_DEG = 40.0;
-export const CRUISE_LANE_SAME_ROAD_HOLD_MAX_MS = 45_000;
+export const CRUISE_LANE_SAME_ROAD_HOLD_MAX_MS = 90_000;
 export const CRUISE_LANE_APPROACH_MIN_SPAN_M = 15.0;
 
 interface TrackedSegment {
@@ -57,18 +58,20 @@ function segmentDistanceM(
 
 /**
  * Pure one-shot selector used by static mappers (e.g., initial road mapping before tracker runs).
+ * CE-023: defaults to `maxRangeM = Infinity` so upcoming intersection lanes are visible ahead of 500 m.
  */
 export function selectImmediateCruiseLanes(
   segments: CruiseLaneSegment[],
   carLatGcj02: number,
   carLngGcj02: number,
+  maxRangeM: number = CRUISE_LANE_DISPLAY_RANGE_M,
 ): Lane[] {
   let bestDist = Number.POSITIVE_INFINITY;
   let bestLanes: Lane[] = [];
   for (const seg of segments) {
     if (seg.lanes.length === 0) continue;
     const { distM } = segmentDistanceM(seg, carLatGcj02, carLngGcj02);
-    if (distM <= CRUISE_LANE_DISPLAY_RANGE_M && distM < bestDist) {
+    if (distM <= maxRangeM && distM < bestDist) {
       bestDist = distM;
       bestLanes = seg.lanes;
     }
@@ -77,21 +80,38 @@ export function selectImmediateCruiseLanes(
 }
 
 /**
- * 1:1 port of Android v3.2.6 CruiseLaneTracker.kt:
+ * 1:1 port of Android v3.2.10 CruiseLaneTracker.kt (CE-023):
  * - Caches all intersection lane segments returned along the predicted HTTP cruise route;
- * - Advances 1 Hz locally by distance to each intersection's stop line (<= 500 m);
+ * - Advances 1 Hz locally by distance to each intersection's stop line without a 500 m gate
+ *   (`maxRangeM = Infinity`) so upcoming lanes show early with zero flicker across 500 m;
+ * - Protects against stale cache with `SEGMENT_MAX_AGE_MS = 150 s` (longer than the 60 s HTTP
+ *   refresh cadence and normal red-light waits, while clearing dropped-network residue);
  * - Immediately evicts passed intersections (stop line > 20 m behind at >= 110 deg) or
- *   turned-off intersections (heading deviates >= 65 deg from approachBearing at > 20 m)
- *   while moving (>= 1.5 m/s with valid bearing);
+ *   turned-off intersections (heading deviates >= 65 deg from `approachBearingDeg ?? cachedRoadBearingDeg`
+ *   at > 20 m) while moving (>= 1.5 m/s with valid bearing);
  * - Never runs bearing/behind eviction while stationary/creeping (< 1.5 m/s, e.g., red light);
  * - Holds valid ahead segments across a transient empty refresh on the same straight road
- *   (bearing diff < 40 deg, <= 45 s) to prevent mid-block flicker.
+ *   (bearing diff < 40 deg, <= 90 s, aligned with the 60 s CE-024 refresh cadence).
  */
 export class CruiseLaneTracker {
+  private readonly maxRangeM: number;
+  private readonly segmentMaxAgeMs: number;
+  private readonly sameRoadHoldMaxMs: number;
+
   private entries: TrackedSegment[] = [];
   private cachedAtMs = 0;
   private cachedRoadBearingDeg: number | null = null;
   private holdingEmptyRefresh = false;
+
+  constructor(options?: {
+    maxRangeM?: number;
+    segmentMaxAgeMs?: number;
+    sameRoadHoldMaxMs?: number;
+  }) {
+    this.maxRangeM = options?.maxRangeM ?? CRUISE_LANE_DISPLAY_RANGE_M;
+    this.segmentMaxAgeMs = options?.segmentMaxAgeMs ?? CRUISE_LANE_SEGMENT_MAX_AGE_MS;
+    this.sameRoadHoldMaxMs = options?.sameRoadHoldMaxMs ?? CRUISE_LANE_SAME_ROAD_HOLD_MAX_MS;
+  }
 
   reset(): void {
     this.entries = [];
@@ -125,6 +145,10 @@ export class CruiseLaneTracker {
 
   resolveLanes(state: CruiseLaneGpsState): Lane[] {
     if (this.entries.length === 0) return [];
+    if (state.nowMs - this.cachedAtMs > this.segmentMaxAgeMs) {
+      this.reset();
+      return [];
+    }
     if (this.holdingEmptyRefresh && !this.canHoldSameRoad(state)) {
       this.reset();
       return [];
@@ -155,9 +179,10 @@ export class CruiseLaneTracker {
           }
         }
 
-        if (seg.approachBearingDeg !== null && distM > CRUISE_LANE_TURN_OFF_MIN_DIST_M) {
+        const referenceBearing = seg.approachBearingDeg ?? this.cachedRoadBearingDeg;
+        if (referenceBearing !== null && distM > CRUISE_LANE_TURN_OFF_MIN_DIST_M) {
           if (
-            angleDiffDeg(state.bearingDeg, seg.approachBearingDeg) >=
+            angleDiffDeg(state.bearingDeg, referenceBearing) >=
             CRUISE_LANE_TURN_OFF_MIN_ANGLE_DEG
           ) {
             entry.evicted = true;
@@ -166,7 +191,7 @@ export class CruiseLaneTracker {
         }
       }
 
-      if (distM <= CRUISE_LANE_DISPLAY_RANGE_M && distM < bestDist) {
+      if (distM <= this.maxRangeM && distM < bestDist) {
         bestDist = distM;
         bestLanes = seg.lanes;
       }
@@ -177,7 +202,7 @@ export class CruiseLaneTracker {
 
   private canHoldSameRoad(state: CruiseLaneGpsState): boolean {
     if (this.entries.length === 0) return false;
-    if (state.nowMs - this.cachedAtMs > CRUISE_LANE_SAME_ROAD_HOLD_MAX_MS) return false;
+    if (state.nowMs - this.cachedAtMs > this.sameRoadHoldMaxMs) return false;
 
     const movingWithBearing =
       state.hasSpeed && state.speedMps >= CRUISE_LANE_MIN_MOVING_SPEED_MPS && state.hasBearing;
@@ -198,7 +223,7 @@ export class CruiseLaneTracker {
         state.carLatGcj02,
         state.carLngGcj02,
       );
-      if (distM > CRUISE_LANE_DISPLAY_RANGE_M) continue;
+      if (distM > this.maxRangeM) continue;
       if (movingWithBearing && anchor && distM > CRUISE_LANE_BEHIND_MIN_DIST_M) {
         const bearingToStop = bearingDegBetween(
           state.carLatGcj02,
@@ -210,12 +235,12 @@ export class CruiseLaneTracker {
           continue;
         }
       }
+      const referenceBearing = entry.segment.approachBearingDeg ?? this.cachedRoadBearingDeg;
       if (
         movingWithBearing &&
-        entry.segment.approachBearingDeg !== null &&
+        referenceBearing !== null &&
         distM > CRUISE_LANE_TURN_OFF_MIN_DIST_M &&
-        angleDiffDeg(state.bearingDeg, entry.segment.approachBearingDeg) >=
-          CRUISE_LANE_TURN_OFF_MIN_ANGLE_DEG
+        angleDiffDeg(state.bearingDeg, referenceBearing) >= CRUISE_LANE_TURN_OFF_MIN_ANGLE_DEG
       ) {
         continue;
       }

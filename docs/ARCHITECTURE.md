@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.3.0 / Vela 巡航车道与 CE-011/CE-013 基线，与源码同步】**（2026-12-23）。
+> 状态：**【v0.3.1 / Vela 巡航配额、车道与车标补间基线，与源码同步】**（2026-12-29）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
@@ -37,7 +37,7 @@ server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
 ```text
 Velora-Web/
 ├── .gitignore                   # 独立忽略 node_modules / dist / .env / .env.* / coverage / *.tsbuildinfo / 日志与系统杂项
-├── docs/                        # 本长期知识库（已同步至 v0.3.0 基线）
+├── docs/                        # 本长期知识库（已同步至 v0.3.1 基线）
 ├── deploy/                      # Caddy + Node.js systemd 轻量部署模板（Caddyfile.example / velora-web.service.example / DEPLOY.md，不含 Docker Compose）
 ├── client/                      # 前端 PWA（Vite + React 19 + TypeScript + Vitest）
 │   ├── public/
@@ -82,9 +82,9 @@ Velora-Web/
 | `CruiseViewModel.kt` (`buildCruiseUiState` / `isCruiseSevereAlertActive`) | `cruiseUiState.ts` | 道路限速仅展示、警示唯一依据电子眼/区间自身限速、800m 范围、三档限速独立 |
 | `IntervalEngine.kt` + `IntervalTracker.kt` | `intervalEngine.ts` + `intervalTracker.ts` | `MIN_SPEED_COVERAGE = 0.70`、60s 冷却、30s 刷新跨越保留累计 |
 | `PassedCameraTracker.kt` | `passedCameraTracker.ts` | 保守双通道过点淘汰、不淘汰 `rawType 5/9`、`<1.5 m/s` 永不淘汰 |
-| `CruiseLaneTracker.kt`（v3.2.6） | `cruiseLaneTracker.ts` | 缓存沿途多路口 `lane_info`、500m 展示、1Hz 过线/转弯即时消除、`<1.5 m/s` 防误消、同直路空回包抗闪断 |
+| `CruiseLaneTracker.kt`（v3.2.10） | `cruiseLaneTracker.ts` | 缓存沿途多路口 `lane_info`、无 500m 门控提前展示、150s 陈旧过期、1Hz 过线/偏航（含 `cachedRoadBearingDeg` 回退）消除、`<1.5 m/s` 防误消、90s 同直路抗闪断 |
 | `MergedBaiduProvider.kt` (`RoadDataMerger`) | `roadDataMerger.ts` | 失效源不贡献字段、超视距过期无缝降级纯 HTTP |
-| `CruiseRequestPolicy.kt`（v3.2.6） | `cruiseRequestPolicy.ts` | 首次立即、移动 30s、转弯提前刷新（`≥5 km/h`、`≥8s`、`≥40m`、`≥45°`）、静止 `<25m` 节流、`302` 退避 15min、`resetSession()` |
+| `CruiseRequestPolicy.kt`（v3.2.10） | `cruiseRequestPolicy.ts` | 首次立即、常规 60s（`detectionStaleMs = 120s`）、高速 `30s+800m`、转弯 `15s+80m+50°`、静止无数据 90s / 有数据 `<25m` 节流、`302` 退避 15min、`resetSession()` |
 | `BaiduMappers.kt` + `Enums.kt`（v3.2.6） | `baiduMappers.ts` | `ext_info=20`、码值 `53` 排除、`speedLimit = null` 不拿摄像头限速填充、顺向候选路由校验与 `steps[].guidance.visual_instructions[].lane_info[]` 全段解析 |
 | `TrafficLightResolver.kt` | `trafficLightResolver.ts` | 严格以百度返回 `timestamp` 推进多方向/多相位倒计时 |
 | `ZeroHundredSession.java` + `PerformanceCalculator.java` | `accel/zeroHundredSession.ts` + `performanceCalculator.ts` | 静止 2s、0.5 km/h 插值、纯 GNSS `t0`、`12 km/h` 终点容差、`25 m/s²` 防跳变、`<40 km/h` 静默重置 |

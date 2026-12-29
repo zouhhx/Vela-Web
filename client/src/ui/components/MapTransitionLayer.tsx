@@ -307,6 +307,7 @@ export function MapTransitionLayer({
               accuracyM={gpsSample.accuracyM}
               expanded={mapExpanded}
               interactive={mapSettled}
+              visible={shellVisible}
               landscape={landscape}
               darkMap={darkMap}
               trafficEnabled={trafficEnabled}
@@ -324,6 +325,7 @@ export function MapTransitionLayer({
               accuracyM={gpsSample.accuracyM}
               expanded={mapExpanded}
               interactive={mapSettled}
+              visible={shellVisible}
               landscape={landscape}
               darkMap={darkMap}
               trafficEnabled={trafficEnabled}

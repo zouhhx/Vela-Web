@@ -312,6 +312,62 @@ describe('CruiseLaneTracker (v3.2.6 1 Hz progression, eviction, and same-road ho
     };
     expect(tracker.resolveLanes(turnedEastState)).toEqual([]);
   });
+
+  it('shows ahead lanes beyond 500 m, expires stale cache after 150 s, and falls back to cachedRoadBearingDeg on turn-off (CE-023)', () => {
+    const tracker = new CruiseLaneTracker();
+    // Intersection ~850 m north of car with missing approachBearingDeg (null)
+    const farSeg = {
+      lanes: [{ directions: ['LEFT' as const] }, { directions: ['STRAIGHT' as const] }],
+      showLat: null,
+      showLng: null,
+      hideLat: 31.2676,
+      hideLng: 120.86,
+      guideLat: 31.2676,
+      guideLng: 120.86,
+      approachBearingDeg: null,
+      fallbackDistM: 850,
+    };
+
+    const startState = {
+      nowMs: 10_000,
+      carLatGcj02: 31.26,
+      carLngGcj02: 120.86,
+      speedMps: 10,
+      hasSpeed: true,
+      bearingDeg: 0,
+      hasBearing: true,
+    };
+    tracker.onRefresh([farSeg], startState);
+
+    // Visible immediately at ~845 m (no 500 m gate) and stays steady across 500 m
+    expect(tracker.resolveLanes(startState)).toEqual(farSeg.lanes);
+    expect(
+      tracker.resolveLanes({ ...startState, nowMs: 40_000, carLatGcj02: 31.2635 }),
+    ).toEqual(farSeg.lanes);
+
+    // Same-road transient empty refresh at +60 s (CE-024 cadence) still holds smoothly (<= 90 s)
+    const at60s = { ...startState, nowMs: 70_000, carLatGcj02: 31.2645 };
+    tracker.onRefresh([], at60s);
+    expect(tracker.resolveLanes(at60s)).toEqual(farSeg.lanes);
+    // Past 90 s same-road empty hold -> clears
+    expect(tracker.resolveLanes({ ...at60s, nowMs: 101_000 })).toEqual([]);
+
+    // Re-seed and verify non-empty cache expires after > 150 s (SEGMENT_MAX_AGE_MS)
+    tracker.onRefresh([farSeg], startState);
+    expect(tracker.resolveLanes({ ...startState, nowMs: 159_000 })).toEqual(farSeg.lanes);
+    expect(tracker.resolveLanes({ ...startState, nowMs: 161_000 })).toEqual([]);
+
+    // Re-seed and verify missing approachBearingDeg falls back to cachedRoadBearingDeg (0 deg) on >= 65 deg turn
+    tracker.onRefresh([farSeg], startState);
+    // Stationary red-light bearing jitter must NOT evict
+    expect(
+      tracker.resolveLanes({ ...startState, nowMs: 20_000, speedMps: 0.2, bearingDeg: 90 }),
+    ).toEqual(farSeg.lanes);
+    // Moving turn East (90 deg >= 65 deg off cachedRoadBearingDeg 0 deg) evicts immediately
+    expect(
+      tracker.resolveLanes({ ...startState, nowMs: 25_000, speedMps: 8, bearingDeg: 90 }),
+    ).toEqual([]);
+  });
 });
 
 describe('TrafficLightResolver', () => {
@@ -341,7 +397,7 @@ describe('TrafficLightResolver', () => {
 });
 
 describe('CruiseRequestPolicy & ServiceFailurePolicy', () => {
-  it('throttles moving 30s, stationary <25m, and keeps 302 quota backoff across resetSession', () => {
+  it('converges refresh cadence (60s normal / 120s detection / 30s+800m highway / 15s+80m+50deg turn / 90s stationary) and preserves 302 quota backoff (CE-024)', () => {
     const policy = new CruiseRequestPolicy();
     const s0 = sampleAt(31.23, 121.47, 0);
     expect(policy.shouldRequest(1_000, s0, false)).toEqual({
@@ -351,36 +407,60 @@ describe('CruiseRequestPolicy & ServiceFailurePolicy', () => {
     });
     policy.onResponse(1_000, 0);
 
-    // Stationary with valid data and <25m movement -> blocked even after 40s
-    expect(policy.shouldRequest(41_000, s0, true).request).toBe(false);
+    // Stationary without valid road data retries only after 90 s (blocked at 60 s)
+    expect(policy.shouldRequest(61_000, s0, false).request).toBe(false);
+    // Stationary with valid data and <25 m movement -> blocked even after 100 s
+    expect(policy.shouldRequest(101_000, s0, true).request).toBe(false);
 
-    // Moving >= 5 km/h after 30s -> refresh allowed
+    // Moving >= 5 km/h: throttled at 30 s, due at 60 s, and stays on /refresh (detection=false) at 65 s (< 120 s)
     const moving = sampleAt(31.23, 121.47, 40);
-    expect(policy.shouldRequest(31_000, moving, true)).toEqual({
+    expect(policy.shouldRequest(31_000, moving, true).request).toBe(false);
+    expect(policy.shouldRequest(66_000, moving, true)).toEqual({
       request: true,
       detection: false,
       reason: 'due',
     });
+    policy.onResponse(66_000, 0);
 
-    // Turn early refresh: >= 8s, >= 40m, heading diff >= 45 deg triggers before 30s
-    const straightShort = sampleAt(31.23, 121.4708, 40); // ~76m east, same 90 deg heading
-    expect(policy.shouldRequest(40_000, straightShort, true).request).toBe(false);
-    const turnedEnough = { ...sampleAt(31.2306, 121.4706, 40), bearingDeg: 10 }; // ~88m, 80 deg turn
-    expect(policy.shouldRequest(40_000, turnedEnough, true)).toEqual({
+    // Highway (>= 80 km/h): requires >= 30 s AND >= 800 m
+    const highwayShortDist = sampleAt(31.23, 121.473, 100); // ~285 m east
+    expect(policy.shouldRequest(97_000, highwayShortDist, true).request).toBe(false);
+    const highwayFar = sampleAt(31.23, 121.48, 100); // ~950 m east
+    expect(policy.shouldRequest(97_000, highwayFar, true)).toEqual({
+      request: true,
+      detection: false,
+      reason: 'highway',
+    });
+    policy.onResponse(97_000, 0);
+
+    // Turn early refresh: requires >= 15 s, >= 80 m, heading diff >= 50 deg
+    const earlySmallTurn = { ...sampleAt(31.2305, 121.4805, 40), bearingDeg: 45 }; // 45 deg < 50 deg
+    expect(policy.shouldRequest(115_000, earlySmallTurn, true).request).toBe(false);
+    const earlyShortTime = { ...sampleAt(31.2308, 121.4808, 40), bearingDeg: 10 }; // 10 s < 15 s
+    expect(policy.shouldRequest(107_000, earlyShortTime, true).request).toBe(false);
+    const turnedEnough = { ...sampleAt(31.2308, 121.4808, 40), bearingDeg: 10 }; // ~117 m, 80 deg, 18 s
+    expect(policy.shouldRequest(115_000, turnedEnough, true)).toEqual({
       request: true,
       detection: false,
       reason: 'turn',
     });
 
+    // Stale > 120 s without successful response falls back to /detection
+    expect(policy.shouldRequest(220_000, turnedEnough, true)).toEqual({
+      request: true,
+      detection: true,
+      reason: 'due',
+    });
+
     // 302 quota trips 15min backoff and survives resetSession
-    expect(policy.onResponse(40_000, 302)).toBe(true);
+    expect(policy.onResponse(220_000, 302)).toBe(true);
     policy.resetSession();
-    expect(policy.shouldRequest(41_000, moving, false)).toEqual({
+    expect(policy.shouldRequest(221_000, moving, false)).toEqual({
       request: false,
       detection: false,
       reason: 'quota',
     });
-    expect(policy.quotaRemainingMs(41_000)).toBe(15 * 60_000 - 1_000);
+    expect(policy.quotaRemainingMs(221_000)).toBe(15 * 60_000 - 1_000);
   });
 
   it('ServiceFailurePolicy checks quota words before status 401 and computes backoff', () => {

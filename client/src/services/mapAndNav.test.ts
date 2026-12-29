@@ -15,6 +15,7 @@ import {
   TrafficLightCapsule,
   shouldTrafficLightTick,
 } from '../ui/components/TrafficLightCapsule';
+import { BrowseCarMarkerSmoother } from '../ui/components/browseCarMarkerSmoother';
 import { DARK_COLORS } from '../ui/theme/tokens';
 import {
   MAX_CRUISE_TRACK_POINTS,
@@ -201,8 +202,8 @@ describe('WebCruiseProvider client fetch timeout, deduplication, and session res
     await vi.advanceTimersByTimeAsync(550);
     expect(provider.getSnapshot().serviceStatus.cruise).toBe('UNAVAILABLE');
 
-    // Advance past CruiseRequestPolicy's 30s moving interval, then feed fresh fix -> recovers cleanly to ACTIVE
-    await vi.advanceTimersByTimeAsync(30_000);
+    // Advance past CruiseRequestPolicy's 60s moving interval, then feed fresh fix -> recovers cleanly to ACTIVE
+    await vi.advanceTimersByTimeAsync(60_000);
     const sample2: GpsSample = {
       ...sample,
       latitude: 31.231,
@@ -498,5 +499,93 @@ describe('Cruise track pruning and 1 Hz empty-camera lane progression', () => {
     expect(provider.getSnapshot().road.lanes).toEqual([]);
 
     provider.stop();
+  });
+});
+
+describe('CE-019 BrowseCarMarkerSmoother display-only linear interpolation', () => {
+  it('interpolates plausible 1-2s driving steps linearly with clamped adaptive duration and continues smoothly mid-flight', () => {
+    const smoother = new BrowseCarMarkerSmoother();
+    const p0 = { lat: 31.26, lng: 120.86 };
+    const p1 = { lat: 31.26015, lng: 120.86 }; // ~16.7 m north
+    const p2 = { lat: 31.2603, lng: 120.86 }; // ~16.7 m further north
+
+    // First fix snaps immediately
+    expect(smoother.pushTarget(p0, 1_000, { reducedMotion: false, visible: true })).toEqual({
+      position: p0,
+      animating: false,
+    });
+
+    // 1000 ms later, 16.7 m north -> adaptive duration 1000 ms, starts at p0
+    const step1 = smoother.pushTarget(p1, 2_000, { reducedMotion: false, visible: true });
+    expect(step1.animating).toBe(true);
+    expect(step1.position).toEqual(p0);
+    expect(smoother.getDurationMs()).toBe(1_000);
+
+    // Midpoint at t = 0.5 -> halfway between p0 and p1
+    const mid = smoother.sample(2_500);
+    expect(mid.animating).toBe(true);
+    expect(mid.position.lat).toBeCloseTo(31.260075, 6);
+
+    // New target arrives mid-flight at 2800 ms (gap 800 ms) -> continues from current interpolated lat (no backward snap)
+    const step2 = smoother.pushTarget(p2, 2_800, { reducedMotion: false, visible: true });
+    expect(step2.animating).toBe(true);
+    expect(step2.position.lat).toBeCloseTo(31.26012, 6);
+    expect(smoother.getDurationMs()).toBe(800);
+
+    // Settles cleanly at end of duration
+    const end = smoother.sample(3_600);
+    expect(end.animating).toBe(false);
+    expect(end.position).toEqual(p2);
+  });
+
+  it('snaps immediately on micro-jitter (<0.8m), teleport (>200m), >5s gap, reducedMotion, hidden view, and snapToTarget', () => {
+    const smoother = new BrowseCarMarkerSmoother();
+    const p0 = { lat: 31.26, lng: 120.86 };
+    smoother.pushTarget(p0, 1_000, { reducedMotion: false, visible: true });
+
+    // Micro-jitter (~0.2 m) snaps without animating
+    const jitter = { lat: 31.260002, lng: 120.86 };
+    expect(smoother.pushTarget(jitter, 2_000, { reducedMotion: false, visible: true })).toEqual({
+      position: jitter,
+      animating: false,
+    });
+
+    // Teleport (>200 m) snaps immediately
+    const far = { lat: 31.265, lng: 120.86 }; // ~556 m
+    expect(smoother.pushTarget(far, 3_000, { reducedMotion: false, visible: true })).toEqual({
+      position: far,
+      animating: false,
+    });
+
+    // Gap > 5 s snaps immediately even for a 15 m step
+    const afterBg = { lat: 31.26515, lng: 120.86 };
+    expect(smoother.pushTarget(afterBg, 9_500, { reducedMotion: false, visible: true })).toEqual({
+      position: afterBg,
+      animating: false,
+    });
+
+    // reducedMotion & hidden view snap immediately
+    const next1 = { lat: 31.2653, lng: 120.86 };
+    expect(smoother.pushTarget(next1, 10_500, { reducedMotion: true, visible: true })).toEqual({
+      position: next1,
+      animating: false,
+    });
+    const next2 = { lat: 31.26545, lng: 120.86 };
+    expect(smoother.pushTarget(next2, 11_500, { reducedMotion: false, visible: false })).toEqual({
+      position: next2,
+      animating: false,
+    });
+
+    // Duration clamping: 200 ms gap -> 350 ms floor; 3000 ms gap -> 1500 ms ceiling
+    const next3 = { lat: 31.2656, lng: 120.86 };
+    expect(smoother.pushTarget(next3, 11_700, { reducedMotion: false, visible: true }).animating).toBe(true);
+    expect(smoother.getDurationMs()).toBe(350);
+    // snapToTarget settles active animation immediately on hide/background
+    expect(smoother.snapToTarget(11_800)).toEqual(next3);
+    expect(smoother.isAnimating()).toBe(false);
+
+    const next4 = { lat: 31.26575, lng: 120.86 };
+    expect(smoother.pushTarget(next4, 14_800, { reducedMotion: false, visible: true }).animating).toBe(true);
+    expect(smoother.getDurationMs()).toBe(1_500);
   });
 });

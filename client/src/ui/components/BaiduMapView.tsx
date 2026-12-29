@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { haversineM, wgs84ToBd09 } from '../../domain/coordUtil';
-import type { SlmColors } from '../theme/tokens';
+import { type SlmColors, prefersReducedMotion } from '../theme/tokens';
 import { MapBackdrop } from './MapBackdrop';
+import { BrowseCarMarkerSmoother } from './browseCarMarkerSmoother';
 
 // Unified camera height for both home corner mini-map and expanded full map:
 // stays in BMapGL's clean main-road LOD tier (no cluttered dorm/POI labels),
@@ -195,6 +196,7 @@ export interface BaiduMapViewProps {
   accuracyM: number;
   expanded: boolean;
   interactive: boolean;
+  visible?: boolean;
   landscape: boolean;
   darkMap: boolean;
   trafficEnabled: boolean;
@@ -212,6 +214,7 @@ export function BaiduMapView({
   accuracyM,
   expanded,
   interactive,
+  visible = true,
   landscape,
   darkMap,
   trafficEnabled,
@@ -223,12 +226,18 @@ export function BaiduMapView({
   const mapRef = useRef<BMapGLMap | null>(null);
   const bmapNsRef = useRef<BMapGLNamespace | null>(null);
   const markerRef = useRef<BMapGLMarker | null>(null);
+  const markerSmootherRef = useRef(new BrowseCarMarkerSmoother());
+  const markerRafRef = useRef<number | null>(null);
   const initializedPosRef = useRef(false);
   const lastFollowedPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const userDetachedRef = useRef(false);
   const revealCleanupRef = useRef<(() => void) | null>(null);
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const accentRef = useRef(colors.accent);
+  accentRef.current = colors.accent;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
   const onLoadFailedRef = useRef(onLoadFailed);
@@ -297,6 +306,11 @@ export function BaiduMapView({
     }
 
     return () => {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      markerSmootherRef.current.reset();
       revealCleanupRef.current?.();
       revealCleanupRef.current = null;
       try {
@@ -387,12 +401,46 @@ export function BaiduMapView({
     }
   }, [expanded, trafficEnabled, sdkReady]);
 
-  // Update blue location dot & follow GPS with accuracy deadband
+  // Snap and stop display-only marker rAF when occluded by a subpage or backgrounded
+  useEffect(() => {
+    const snapAndStop = () => {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      const BMapGL = bmapNsRef.current;
+      const snapped = markerSmootherRef.current.snapToTarget(performance.now());
+      if (snapped && markerRef.current && BMapGL) {
+        markerRef.current.setPosition(new BMapGL.Point(snapped.lng, snapped.lat));
+      }
+    };
+
+    if (!visible) {
+      snapAndStop();
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        snapAndStop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [visible]);
+
+  // Update blue location dot (display-only linear smoothing) & follow GPS with accuracy deadband
   useEffect(() => {
     const map = mapRef.current;
     const BMapGL = bmapNsRef.current;
     if (!map || !BMapGL) return;
     if (!hasPosition) {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      markerSmootherRef.current.reset();
       if (markerRef.current) {
         try {
           map.removeOverlay?.(markerRef.current);
@@ -406,10 +454,12 @@ export function BaiduMapView({
 
     const bd = wgs84ToBd09(latitude, longitude);
     const pt = new BMapGL.Point(bd.lng, bd.lat);
+    const now = performance.now();
 
     if (!markerRef.current) {
+      markerSmootherRef.current.snap(bd, now);
       const icon = new BMapGL.Icon(
-        buildLocationDotDataUrl(colors.accent),
+        buildLocationDotDataUrl(accentRef.current),
         new BMapGL.Size(36, 36),
         {
           anchor: new BMapGL.Size(18, 18),
@@ -420,7 +470,41 @@ export function BaiduMapView({
       map.addOverlay(marker);
       markerRef.current = marker;
     } else {
-      markerRef.current.setPosition(pt);
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const step = markerSmootherRef.current.pushTarget(bd, now, {
+        reducedMotion: prefersReducedMotion(),
+        visible: canAnimate,
+      });
+      markerRef.current.setPosition(new BMapGL.Point(step.position.lng, step.position.lat));
+      if (step.animating) {
+        if (markerRafRef.current === null) {
+          const tick = (frameNow: number) => {
+            markerRafRef.current = null;
+            const ns = bmapNsRef.current;
+            if (
+              !markerRef.current ||
+              !ns ||
+              !visibleRef.current ||
+              (typeof document !== 'undefined' && document.hidden)
+            ) {
+              const snapped = markerSmootherRef.current.snapToTarget(frameNow);
+              if (snapped && markerRef.current && ns) {
+                markerRef.current.setPosition(new ns.Point(snapped.lng, snapped.lat));
+              }
+              return;
+            }
+            const next = markerSmootherRef.current.sample(frameNow);
+            markerRef.current.setPosition(new ns.Point(next.position.lng, next.position.lat));
+            if (next.animating) {
+              markerRafRef.current = window.requestAnimationFrame(tick);
+            }
+          };
+          markerRafRef.current = window.requestAnimationFrame(tick);
+        }
+      } else if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
     }
 
     if (!initializedPosRef.current) {
@@ -459,7 +543,7 @@ export function BaiduMapView({
         map.panTo(pt);
       }
     }
-  }, [hasPosition, latitude, longitude, follow, accuracyM, colors.accent, sdkReady]);
+  }, [hasPosition, latitude, longitude, follow, accuracyM, sdkReady]);
 
   // Explicit one-tap recenter
   useEffect(() => {

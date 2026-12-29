@@ -1,6 +1,6 @@
 # OPEN_QUESTIONS.md — Velora Web 未决与待观察事项
 
-> 基线：**v0.3.0（2026-12-23）**。
+> 基线：**v0.3.1（2026-12-29）**。
 > 本文只记录当前尚未最终拍板或需后续实测/排期决定的事项；已确定决策见 `DECISIONS_AND_BOUNDARIES.md`，平台硬边界见 `BUG_TRACKER.md`。
 
 ---

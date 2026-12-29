@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { haversineM, wgs84ToGcj02 } from '../../domain/coordUtil';
-import type { SlmColors } from '../theme/tokens';
+import { type SlmColors, prefersReducedMotion } from '../theme/tokens';
 import { MapBackdrop } from './MapBackdrop';
+import { BrowseCarMarkerSmoother } from './browseCarMarkerSmoother';
 
 // Unified clean camera height for AMap JS API 2.0 across home mini-map, expanded map, and recenter.
 // AMap zoom 16.2 matches the clean main-road / campus LOD tier (~Baidu 17.2) without dense clutter.
@@ -147,6 +148,7 @@ export interface AMapViewProps {
   accuracyM: number;
   expanded: boolean;
   interactive: boolean;
+  visible?: boolean;
   landscape: boolean;
   darkMap: boolean;
   trafficEnabled: boolean;
@@ -164,6 +166,7 @@ export function AMapView({
   accuracyM,
   expanded,
   interactive,
+  visible = true,
   landscape,
   darkMap,
   trafficEnabled,
@@ -176,12 +179,16 @@ export function AMapView({
   const amapNsRef = useRef<AMapNamespace | null>(null);
   const markerRef = useRef<AMapMarker | null>(null);
   const trafficLayerRef = useRef<AMapTrafficLayer | null>(null);
+  const markerSmootherRef = useRef(new BrowseCarMarkerSmoother());
+  const markerRafRef = useRef<number | null>(null);
   const initializedPosRef = useRef(false);
   const lastFollowedPosRef = useRef<{ lat: number; lng: number } | null>(null);
   const userDetachedRef = useRef(false);
   const revealCleanupRef = useRef<(() => void) | null>(null);
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
   const onLoadFailedRef = useRef(onLoadFailed);
@@ -269,6 +276,7 @@ export function AMapView({
 
     if (posRef.current.hasPosition) {
       const curGcj = wgs84ToGcj02(posRef.current.latitude, posRef.current.longitude);
+      markerSmootherRef.current.snap(curGcj, performance.now());
       const marker = new AMap.Marker({
         position: [curGcj.lng, curGcj.lat],
         content: buildLocationDotHtml(accentRef.current),
@@ -307,6 +315,11 @@ export function AMapView({
     map.on('zoomstart', handleUserCameraChange);
 
     return () => {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      markerSmootherRef.current.reset();
       revealCleanupRef.current?.();
       revealCleanupRef.current = null;
       try {
@@ -393,12 +406,45 @@ export function AMapView({
     }
   }, [expanded, trafficEnabled, sdkReady, hasInitialPos]);
 
-  // Update blue location dot & follow GPS with Android-parity deadband
+  // Snap and stop display-only marker rAF when occluded by a subpage or backgrounded
+  useEffect(() => {
+    const snapAndStop = () => {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      const snapped = markerSmootherRef.current.snapToTarget(performance.now());
+      if (snapped && markerRef.current) {
+        markerRef.current.setPosition([snapped.lng, snapped.lat]);
+      }
+    };
+
+    if (!visible) {
+      snapAndStop();
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        snapAndStop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [visible]);
+
+  // Update blue location dot (display-only linear smoothing) & follow GPS with Android-parity deadband
   useEffect(() => {
     const map = mapRef.current;
     const AMap = amapNsRef.current;
     if (!map || !AMap) return;
     if (!hasPosition) {
+      if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
+      markerSmootherRef.current.reset();
       if (markerRef.current) {
         try {
           map.remove?.(markerRef.current);
@@ -412,18 +458,48 @@ export function AMapView({
 
     const gcj = wgs84ToGcj02(latitude, longitude);
     const lnglat: [number, number] = [gcj.lng, gcj.lat];
+    const now = performance.now();
 
     if (!markerRef.current) {
+      markerSmootherRef.current.snap(gcj, now);
       const marker = new AMap.Marker({
         position: lnglat,
-        content: buildLocationDotHtml(colors.accent),
+        content: buildLocationDotHtml(accentRef.current),
         anchor: 'center',
         zIndex: 20,
       });
       map.add(marker);
       markerRef.current = marker;
     } else {
-      markerRef.current.setPosition(lnglat);
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const step = markerSmootherRef.current.pushTarget(gcj, now, {
+        reducedMotion: prefersReducedMotion(),
+        visible: canAnimate,
+      });
+      markerRef.current.setPosition([step.position.lng, step.position.lat]);
+      if (step.animating) {
+        if (markerRafRef.current === null) {
+          const tick = (frameNow: number) => {
+            markerRafRef.current = null;
+            if (!markerRef.current || !visibleRef.current || (typeof document !== 'undefined' && document.hidden)) {
+              const snapped = markerSmootherRef.current.snapToTarget(frameNow);
+              if (snapped && markerRef.current) {
+                markerRef.current.setPosition([snapped.lng, snapped.lat]);
+              }
+              return;
+            }
+            const next = markerSmootherRef.current.sample(frameNow);
+            markerRef.current.setPosition([next.position.lng, next.position.lat]);
+            if (next.animating) {
+              markerRafRef.current = window.requestAnimationFrame(tick);
+            }
+          };
+          markerRafRef.current = window.requestAnimationFrame(tick);
+        }
+      } else if (markerRafRef.current !== null) {
+        window.cancelAnimationFrame(markerRafRef.current);
+        markerRafRef.current = null;
+      }
     }
 
     if (follow && !userDetachedRef.current) {
@@ -434,7 +510,7 @@ export function AMapView({
         map.setCenter(lnglat, false);
       }
     }
-  }, [hasPosition, latitude, longitude, follow, accuracyM, colors.accent, sdkReady, hasInitialPos]);
+  }, [hasPosition, latitude, longitude, follow, accuracyM, sdkReady, hasInitialPos]);
 
   // Explicit one-tap recenter
   useEffect(() => {
