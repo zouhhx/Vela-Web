@@ -223,3 +223,12 @@
   - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，版本号升级至 `0.3.1`；
   - **【单测确认】**：`client/` 67/67 + `server/` 14/14，合计 **81/81 全绿**；
   - **【未验证】**：实车配额消耗频率、去 500m 门控后的远距车道体验及大小地图蓝点补间观感均维持【未验证】。
+
+### 3.14 GitHub Actions 自动校验与受限 SSH 部署上线（2026-12-29，`5a4e126` → `1b67cc5`）
+
+- **背景**：将原本手动登录 VPS 拉取、构建、修权限与重启的更新流程自动化，同时避免任何服务器 IP、密码或私钥进入 Git 仓库或对话记录。
+- **实际改动**：
+  1. **CI/CD Workflow（`.github/workflows/deploy.yml`）**：监听 `main` 分支对 `client/**`、`server/**`、`.github/workflows/deploy.yml` 的推送（纯文档提交不触发）并支持手动 `workflow_dispatch`；配置 `concurrency` 防并发部署；先执行 `verify`（Node 20 下 `client` + `server` `npm ci` / `typecheck` / `test` / `build`），全绿后再执行 `deploy` 通过 GitHub Secrets（`VPS_HOST`、`VPS_SSH_KEY`，兼容原始 PEM 与 base64 编码规避网页终端折行）SSH 触发远端部署；
+  2. **VPS 受限部署脚本与专用密钥（服务端运维配置，不入库）**：在 VPS 落地 `/usr/local/bin/deploy-velora-web.sh`（执行 `/opt/velora-web` `git pull --ff-only`、双端 `npm ci && npm run build`、`chown -R velora:velora`、`chmod 600 server/.env`、`systemctl restart velora-web` 与 `curl -fsS http://127.0.0.1:3000/api/health`），并在 `authorized_keys` 中通过 `command="/usr/local/bin/deploy-velora-web.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty` 将专用 ed25519 密钥锁定为仅可执行部署脚本（不可获取交互式 Shell）。
+- **验证状态**：
+  - **【公网部署与 CI 实跑确认】**：GitHub Actions Run #2（`1b67cc5`）实跑全绿（`verify` 23s + `deploy` 22s），VPS 已自动同步至 `v0.3.1`（`1b67cc5`）且 `/api/health` 返回 `200 OK` 与 `{"ok":true,"configured":true}`；全仓零真实 IP/零密钥核验通过。

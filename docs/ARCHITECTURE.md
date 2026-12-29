@@ -36,6 +36,7 @@ server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
 
 ```text
 Velora-Web/
+├── .github/workflows/deploy.yml # GitHub Actions 自动校验（typecheck/test/build）与受限 SSH 自动部署（仅 client/server 改动触发）
 ├── .gitignore                   # 独立忽略 node_modules / dist / .env / .env.* / coverage / *.tsbuildinfo / 日志与系统杂项
 ├── docs/                        # 本长期知识库（已同步至 v0.3.1 基线）
 ├── deploy/                      # Caddy + Node.js systemd 轻量部署模板（Caddyfile.example / velora-web.service.example / DEPLOY.md，不含 Docker Compose）
