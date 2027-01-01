@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.3.1 / Vela 巡航配额、车道与车标补间加固基线（2026-12-29）**；对标 Android：**v3.1.1 主基线 + v3.2.10 巡航策略/车道/车标平滑**。
+> 基线：**v0.3.2 / Vela 巡航/浏览态相机同帧锁中跟随基线（2027-01-01）**；对标 Android：**v3.1.1 主基线 + v3.2.11 巡航策略/车道/车标与相机平滑**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -232,3 +232,16 @@
   2. **VPS 受限部署脚本与专用密钥（服务端运维配置，不入库）**：在 VPS 落地 `/usr/local/bin/deploy-velora-web.sh`（执行 `/opt/velora-web` `git pull --ff-only`、双端 `npm ci && npm run build`、`chown -R velora:velora`、`chmod 600 server/.env`、`systemctl restart velora-web` 与 `curl -fsS http://127.0.0.1:3000/api/health`），并在 `authorized_keys` 中通过 `command="/usr/local/bin/deploy-velora-web.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty` 将专用 ed25519 密钥锁定为仅可执行部署脚本（不可获取交互式 Shell）。
 - **验证状态**：
   - **【公网部署与 CI 实跑确认】**：GitHub Actions Run #2（`1b67cc5`）实跑全绿（`verify` 23s + `deploy` 22s），VPS 已自动同步至 `v0.3.1`（`1b67cc5`）且 `/api/health` 返回 `200 OK` 与 `{"ok":true,"configured":true}`；全仓零真实 IP/零密钥核验通过。
+
+### 3.15 CE-025 巡航/浏览态相机同帧锁中跟随与 v0.3.2 自动部署上线（2027-01-01，`2db95e6`）
+
+- **背景**：独立核查跨端台账 `CE-025` 确认，Web 端在合入 `CE-019` 蓝点补间后，`AMapView` 与 `BaiduMapView` 的背景地图相机仍沿用 `max(20 m, accuracyM * 0.8)` 死区与 SDK 异步 `setCenter(..., false)` / `panTo` 追向原始点，导致行驶中车标先平滑偏离中心 `10–20 m` 后背景路网突然回拉且存在相位错位；同时原 `zoomstart` 一并触发永久脱离且未对程序化回中动画让权。
+- **实际改动**：
+  1. **纯显示层相机跟随状态机（`client/src/ui/components/browseMapCameraFollower.ts`）**：新增 `BrowseMapCameraFollower`，行驶中（`speedMps >= 1.0`）或良好定位（`accuracyM <= 25 m`）零死区锁中跟随，仅静止且 `accuracyM > 25 m` 保留室内防抖；死区退出、`follow false→true`（含 `isCachedSeed` 切换）、双指缩放结束或程序化回中结束残余偏移走 `420 ms` 三次缓出相对偏移衰减（`markerPos + offset * (1 - t)^3`），超 `200 m` 瞬移、`!visible`、`document.hidden` 或 `prefers-reduced-motion` 直接归位停帧；明确区分 `dragstart` 永久脱离、`zoomstart`/`zoomend` 缩放暂停保新层级与程序化回中/收起动画让权；
+  2. **双地图引擎同帧接入与只读透传（`AMapView.tsx`、`BaiduMapView.tsx`、`MapTransitionLayer.tsx`）**：两套引擎合并至单一 `requestAnimationFrame` 帧循环，同帧更新 `marker.setPosition` 与无动画 `map.setCenter(..., true)` / `map.setCenter(pt)`，隐藏/切后台/减弱动态/静止收敛后 rAF 停止；`MapTransitionLayer` 仅向下透传只读 `isMoving`，不改展开/收起 CSS、安全区、缩放策略、`CE-011` 与 `BrowseCarMarkerSmoother`，插值坐标严禁回流业务数据；核查确认 `MapBackdrop.tsx` 为纯静态几何底纹无需改动；
+  3. **版本升级、单测与台账同步（`client/package*.json`、`server/package*.json`、`SettingsScreen.tsx`、`mapAndNav.test.ts`、`CROSS_END_REGISTRY.md`）**：版本号统一升至 `0.3.2`，新增 4 组 `CE-025` 单测，更新跨端台账 Web 列。
+- **验证状态**：
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，全量零密钥/零真实域名或 IP/零个人路径/目录隔离核验通过；
+  - **【单测确认】**：`client/` **71/71** + `server/` **14/14**，合计 **85/85 全绿**；
+  - **【公网部署与 CI 实跑确认】**：GitHub Actions Run #3（`2db95e6`）实跑全绿（`verify` 23s + `deploy` 26s），VPS 自动拉取并构建 `v0.3.2`（`velora-web-client@0.3.2` / `velora-web-server@0.3.2`），重启 `velora-web` 后 `/api/health` 返回 `{"ok":true,"configured":true}`；
+  - **【未验证】**：`CE-025` 桌面浏览器联调、全部 iPhone Safari / 主屏幕 PWA 真机项及实车道路表现均严格维持【未验证】。

@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.3.1 / Vela 巡航配额、车道与车标补间基线，与源码同步】**（2026-12-29）。
+> 状态：**【v0.3.2 / Vela 巡航/浏览态相机同帧锁中跟随基线，与源码同步】**（2027-01-01）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
@@ -38,7 +38,7 @@ server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
 Velora-Web/
 ├── .github/workflows/deploy.yml # GitHub Actions 自动校验（typecheck/test/build）与受限 SSH 自动部署（仅 client/server 改动触发）
 ├── .gitignore                   # 独立忽略 node_modules / dist / .env / .env.* / coverage / *.tsbuildinfo / 日志与系统杂项
-├── docs/                        # 本长期知识库（已同步至 v0.3.1 基线）
+├── docs/                        # 本长期知识库（已同步至 v0.3.2 基线）
 ├── deploy/                      # Caddy + Node.js systemd 轻量部署模板（Caddyfile.example / velora-web.service.example / DEPLOY.md，不含 Docker Compose）
 ├── client/                      # 前端 PWA（Vite + React 19 + TypeScript + Vitest）
 │   ├── public/
@@ -64,7 +64,7 @@ Velora-Web/
 │       │   ├── externalNav.ts   # 「去导航」跨平台外跳（iOS Apple/高德/百度；Android geo:/高德/百度）
 │       │   └── settingsStore.ts # localStorage 设置与可选 AK 覆盖持久化
 │       ├── demo/                # 隐藏 7 连点模拟剧本（cruiseDemoScenario / accelDemoTimelines）
-│       └── ui/                  # 复刻 Android 设计系统（含 GPU 切页堆栈、纯 GPU SevereEdgeGlow、AMapView / BaiduMapView / MapBackdrop / MapTransitionLayer 逐级回退）
+│       └── ui/                  # 复刻 Android 设计系统（含 GPU 切页堆栈、纯 GPU SevereEdgeGlow、BrowseCarMarkerSmoother/BrowseMapCameraFollower 同帧锁中、AMapView / BaiduMapView / MapBackdrop / MapTransitionLayer 逐级回退）
 └── server/                      # 极薄 Node.js + TypeScript 同域托管与代理
     ├── .env.example             # 仅模板（BAIDU_SERVER_AK / AMAP_JS_KEY / AMAP_SECURITY_JS_CODE / BAIDU_BROWSER_AK / ENABLE_RESERVED_PROXIES / HOST / PORT），真实 .env gitignored
     ├── src/
