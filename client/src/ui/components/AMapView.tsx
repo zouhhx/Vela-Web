@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { haversineM, wgs84ToGcj02 } from '../../domain/coordUtil';
+import { type LatLng, wgs84ToGcj02 } from '../../domain/coordUtil';
 import { type SlmColors, prefersReducedMotion } from '../theme/tokens';
 import { MapBackdrop } from './MapBackdrop';
 import { BrowseCarMarkerSmoother } from './browseCarMarkerSmoother';
+import {
+  BrowseMapCameraFollower,
+  CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS,
+} from './browseMapCameraFollower';
 
 // Unified clean camera height for AMap JS API 2.0 across home mini-map, expanded map, and recenter.
 // AMap zoom 16.2 matches the clean main-road / campus LOD tier (~Baidu 17.2) without dense clutter.
@@ -21,6 +25,7 @@ interface AMapMarker {
 interface AMapMap {
   setZoomAndCenter(zoom: number, center: [number, number], immediately?: boolean): void;
   setCenter(center: [number, number], immediately?: boolean): void;
+  getCenter?(): { lng: number; lat: number; getLng?: () => number; getLat?: () => number };
   setZoom(zoom: number, immediately?: boolean): void;
   setMapStyle(style: string): void;
   setStatus(status: {
@@ -139,12 +144,28 @@ function amapStyleForTheme(darkMap: boolean): string {
   return darkMap ? 'amap://styles/dark' : 'amap://styles/whitesmoke';
 }
 
+function readAmapCenter(map: AMapMap): LatLng | null {
+  try {
+    const c = map.getCenter?.();
+    if (!c) return null;
+    const lng = typeof c.getLng === 'function' ? c.getLng() : c.lng;
+    const lat = typeof c.getLat === 'function' ? c.getLat() : c.lat;
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      return { lat, lng };
+    }
+  } catch {
+    // Ignore SDK getter errors
+  }
+  return null;
+}
+
 export interface AMapViewProps {
   jsKey: string;
   latitude: number;
   longitude: number;
   hasPosition: boolean;
   follow: boolean;
+  isMoving?: boolean;
   accuracyM: number;
   expanded: boolean;
   interactive: boolean;
@@ -163,6 +184,7 @@ export function AMapView({
   longitude,
   hasPosition,
   follow,
+  isMoving = false,
   accuracyM,
   expanded,
   interactive,
@@ -180,10 +202,12 @@ export function AMapView({
   const markerRef = useRef<AMapMarker | null>(null);
   const trafficLayerRef = useRef<AMapTrafficLayer | null>(null);
   const markerSmootherRef = useRef(new BrowseCarMarkerSmoother());
-  const markerRafRef = useRef<number | null>(null);
+  const cameraFollowerRef = useRef(new BrowseMapCameraFollower());
+  const frameRafRef = useRef<number | null>(null);
+  const yieldTimerRef = useRef<number | null>(null);
+  const programmaticCallRef = useRef(false);
   const initializedPosRef = useRef(false);
-  const lastFollowedPosRef = useRef<{ lat: number; lng: number } | null>(null);
-  const userDetachedRef = useRef(false);
+  const lastMarkerInputRef = useRef<LatLng | null>(null);
   const revealCleanupRef = useRef<(() => void) | null>(null);
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
@@ -191,8 +215,121 @@ export function AMapView({
   visibleRef.current = visible;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
+  const followStateRef = useRef({ follow, isMoving, accuracyM });
+  followStateRef.current = { follow, isMoving, accuracyM };
   const onLoadFailedRef = useRef(onLoadFailed);
   onLoadFailedRef.current = onLoadFailed;
+
+  const stopFrameLoop = () => {
+    if (frameRafRef.current !== null) {
+      window.cancelAnimationFrame(frameRafRef.current);
+      frameRafRef.current = null;
+    }
+  };
+
+  const clearYieldTimer = () => {
+    if (yieldTimerRef.current !== null) {
+      window.clearTimeout(yieldTimerRef.current);
+      yieldTimerRef.current = null;
+    }
+  };
+
+  const ensureFrameLoopRef = useRef<() => void>(() => {});
+  const syncCameraStepRef = useRef<(nowMs: number) => void>(() => {});
+
+  ensureFrameLoopRef.current = () => {
+    if (frameRafRef.current !== null) return;
+    const tick = (frameNow: number) => {
+      frameRafRef.current = null;
+      const map = mapRef.current;
+      const marker = markerRef.current;
+      const hidden = !visibleRef.current || (typeof document !== 'undefined' && document.hidden);
+      if (!map || !marker || hidden) {
+        const snapped = markerSmootherRef.current.snapToTarget(frameNow);
+        if (snapped && marker) {
+          marker.setPosition([snapped.lng, snapped.lat]);
+        }
+        const snappedCam = cameraFollowerRef.current.snapToTarget(
+          snapped,
+          { follow: followStateRef.current.follow },
+          frameNow,
+        );
+        if (snappedCam && map) {
+          map.setCenter([snappedCam.lng, snappedCam.lat], true);
+        }
+        return;
+      }
+
+      const markerStep = markerSmootherRef.current.sample(frameNow);
+      marker.setPosition([markerStep.position.lng, markerStep.position.lat]);
+
+      const camStep = cameraFollowerRef.current.evaluate({
+        markerPos: markerStep.position,
+        currentMapCenter: readAmapCenter(map),
+        follow: followStateRef.current.follow,
+        isMoving: followStateRef.current.isMoving,
+        accuracyM: followStateRef.current.accuracyM,
+        nowMs: frameNow,
+        reducedMotion: prefersReducedMotion(),
+        visible: true,
+      });
+      if (camStep.shouldApply && camStep.center) {
+        map.setCenter([camStep.center.lng, camStep.center.lat], true);
+      }
+
+      if (markerStep.animating || camStep.animating) {
+        frameRafRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+    frameRafRef.current = window.requestAnimationFrame(tick);
+  };
+
+  syncCameraStepRef.current = (nowMs: number) => {
+    const map = mapRef.current;
+    if (!map || !posRef.current.hasPosition) return;
+    const markerStep = markerSmootherRef.current.sample(nowMs);
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const camStep = cameraFollowerRef.current.evaluate({
+      markerPos: markerStep.position,
+      currentMapCenter: readAmapCenter(map),
+      follow: followStateRef.current.follow,
+      isMoving: followStateRef.current.isMoving,
+      accuracyM: followStateRef.current.accuracyM,
+      nowMs,
+      reducedMotion: prefersReducedMotion(),
+      visible: canAnimate,
+    });
+    if (camStep.shouldApply && camStep.center) {
+      map.setCenter([camStep.center.lng, camStep.center.lat], true);
+    }
+    if (markerStep.animating || camStep.animating) {
+      ensureFrameLoopRef.current();
+    } else {
+      stopFrameLoop();
+    }
+  };
+
+  const triggerProgrammaticZoomAndCenter = (target: LatLng, nowMs: number) => {
+    const map = mapRef.current;
+    if (!map) return;
+    clearYieldTimer();
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const immediate = prefersReducedMotion() || !canAnimate;
+    const yieldMs = immediate ? 0 : CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS;
+    cameraFollowerRef.current.beginProgrammaticMove(target, nowMs, yieldMs);
+    programmaticCallRef.current = true;
+    try {
+      map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, [target.lng, target.lat], immediate);
+    } finally {
+      programmaticCallRef.current = false;
+    }
+    if (yieldMs > 0) {
+      yieldTimerRef.current = window.setTimeout(() => {
+        yieldTimerRef.current = null;
+        syncCameraStepRef.current(performance.now());
+      }, yieldMs + 16);
+    }
+  };
 
   const [sdkReady, setSdkReady] = useState(false);
   const [hasInitialPos, setHasInitialPos] = useState(false);
@@ -271,12 +408,13 @@ export function AMapView({
     });
     mapRef.current = map;
     initializedPosRef.current = true;
-    lastFollowedPosRef.current = { lat: latest.rawLat, lng: latest.rawLng };
-    userDetachedRef.current = false;
+    cameraFollowerRef.current.seed({ lat: latest.lat, lng: latest.lng });
+    lastMarkerInputRef.current = null;
 
     if (posRef.current.hasPosition) {
       const curGcj = wgs84ToGcj02(posRef.current.latitude, posRef.current.longitude);
       markerSmootherRef.current.snap(curGcj, performance.now());
+      lastMarkerInputRef.current = { lat: posRef.current.latitude, lng: posRef.current.longitude };
       const marker = new AMap.Marker({
         position: [curGcj.lng, curGcj.lat],
         content: buildLocationDotHtml(accentRef.current),
@@ -306,25 +444,80 @@ export function AMapView({
     revealCleanupRef.current = cleanupReveal;
     map.on('complete', finishReveal);
 
-    const handleUserCameraChange = () => {
-      if (interactiveRef.current) {
-        userDetachedRef.current = true;
+    const handleUserDragStart = () => {
+      if (!interactiveRef.current || programmaticCallRef.current) return;
+      clearYieldTimer();
+      cameraFollowerRef.current.onUserDragStart();
+    };
+    const handleUserZoomStart = () => {
+      if (!interactiveRef.current || programmaticCallRef.current) return;
+      cameraFollowerRef.current.onUserZoomStart(performance.now());
+    };
+    const handleUserZoomEnd = () => {
+      const now = performance.now();
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const markerPos = posRef.current.hasPosition
+        ? markerSmootherRef.current.sample(now).position
+        : null;
+      if (cameraFollowerRef.current.isZooming()) {
+        cameraFollowerRef.current.onUserZoomEnd(readAmapCenter(map), markerPos, now, {
+          follow: followStateRef.current.follow,
+          reducedMotion: prefersReducedMotion(),
+          visible: canAnimate,
+        });
+        syncCameraStepRef.current(now);
+      } else if (cameraFollowerRef.current.isInProgrammaticMove(now)) {
+        const released = cameraFollowerRef.current.onProgrammaticMoveEnd(
+          readAmapCenter(map),
+          markerPos,
+          now,
+          {
+            follow: followStateRef.current.follow,
+            reducedMotion: prefersReducedMotion(),
+            visible: canAnimate,
+          },
+        );
+        if (released || !cameraFollowerRef.current.isInProgrammaticMove(now)) {
+          clearYieldTimer();
+          syncCameraStepRef.current(now);
+        }
       }
     };
-    map.on('dragstart', handleUserCameraChange);
-    map.on('zoomstart', handleUserCameraChange);
+    const handleMoveEnd = () => {
+      const now = performance.now();
+      if (!cameraFollowerRef.current.isInProgrammaticMove(now)) return;
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const markerPos = posRef.current.hasPosition
+        ? markerSmootherRef.current.sample(now).position
+        : null;
+      cameraFollowerRef.current.onProgrammaticMoveEnd(readAmapCenter(map), markerPos, now, {
+        follow: followStateRef.current.follow,
+        reducedMotion: prefersReducedMotion(),
+        visible: canAnimate,
+      });
+      if (!cameraFollowerRef.current.isInProgrammaticMove(now)) {
+        clearYieldTimer();
+        syncCameraStepRef.current(now);
+      }
+    };
+    map.on('dragstart', handleUserDragStart);
+    map.on('zoomstart', handleUserZoomStart);
+    map.on('zoomend', handleUserZoomEnd);
+    map.on('moveend', handleMoveEnd);
 
     return () => {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      stopFrameLoop();
+      clearYieldTimer();
       markerSmootherRef.current.reset();
+      cameraFollowerRef.current.reset();
+      lastMarkerInputRef.current = null;
       revealCleanupRef.current?.();
       revealCleanupRef.current = null;
       try {
-        map.off('dragstart', handleUserCameraChange);
-        map.off('zoomstart', handleUserCameraChange);
+        map.off('dragstart', handleUserDragStart);
+        map.off('zoomstart', handleUserZoomStart);
+        map.off('zoomend', handleUserZoomEnd);
+        map.off('moveend', handleMoveEnd);
         map.destroy();
       } catch {
         // Ignore teardown exceptions
@@ -373,15 +566,21 @@ export function AMapView({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !initializedPosRef.current) return;
-    if (!expanded && userDetachedRef.current) {
-      userDetachedRef.current = false;
+    if (!expanded && cameraFollowerRef.current.needsCollapseRestore()) {
       const curPos = posRef.current;
+      const now = performance.now();
       if (curPos.hasPosition) {
         const gcj = wgs84ToGcj02(curPos.latitude, curPos.longitude);
-        lastFollowedPosRef.current = { lat: curPos.latitude, lng: curPos.longitude };
-        map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, [gcj.lng, gcj.lat], false);
+        triggerProgrammaticZoomAndCenter(gcj, now);
       } else {
-        map.setZoom(AMAP_DEFAULT_ZOOM, false);
+        clearYieldTimer();
+        cameraFollowerRef.current.beginProgrammaticMove(null, now, 0);
+        programmaticCallRef.current = true;
+        try {
+          map.setZoom(AMAP_DEFAULT_ZOOM, prefersReducedMotion() || !visibleRef.current);
+        } finally {
+          programmaticCallRef.current = false;
+        }
       }
     }
   }, [expanded, sdkReady, hasInitialPos]);
@@ -406,16 +605,22 @@ export function AMapView({
     }
   }, [expanded, trafficEnabled, sdkReady, hasInitialPos]);
 
-  // Snap and stop display-only marker rAF when occluded by a subpage or backgrounded
+  // Snap and stop display-only marker + camera rAF when occluded by a subpage or backgrounded
   useEffect(() => {
     const snapAndStop = () => {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
-      const snapped = markerSmootherRef.current.snapToTarget(performance.now());
+      stopFrameLoop();
+      const now = performance.now();
+      const snapped = markerSmootherRef.current.snapToTarget(now);
       if (snapped && markerRef.current) {
         markerRef.current.setPosition([snapped.lng, snapped.lat]);
+      }
+      const snappedCam = cameraFollowerRef.current.snapToTarget(
+        snapped,
+        { follow: followStateRef.current.follow },
+        now,
+      );
+      if (snappedCam && mapRef.current) {
+        mapRef.current.setCenter([snappedCam.lng, snappedCam.lat], true);
       }
     };
 
@@ -434,17 +639,16 @@ export function AMapView({
     };
   }, [visible]);
 
-  // Update blue location dot (display-only linear smoothing) & follow GPS with Android-parity deadband
+  // Update blue location dot (CE-019) & lockstep display-only camera follow (CE-025)
   useEffect(() => {
     const map = mapRef.current;
     const AMap = amapNsRef.current;
     if (!map || !AMap) return;
     if (!hasPosition) {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      stopFrameLoop();
       markerSmootherRef.current.reset();
+      cameraFollowerRef.current.onPositionLost();
+      lastMarkerInputRef.current = null;
       if (markerRef.current) {
         try {
           map.remove?.(markerRef.current);
@@ -459,9 +663,17 @@ export function AMapView({
     const gcj = wgs84ToGcj02(latitude, longitude);
     const lnglat: [number, number] = [gcj.lng, gcj.lat];
     const now = performance.now();
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const reduced = prefersReducedMotion();
+
+    let markerPos: LatLng;
+    let markerAnimating = false;
+    const prevInput = lastMarkerInputRef.current;
+    const coordChanged = !prevInput || prevInput.lat !== latitude || prevInput.lng !== longitude;
 
     if (!markerRef.current) {
       markerSmootherRef.current.snap(gcj, now);
+      lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const marker = new AMap.Marker({
         position: lnglat,
         content: buildLocationDotHtml(accentRef.current),
@@ -470,47 +682,42 @@ export function AMapView({
       });
       map.add(marker);
       markerRef.current = marker;
-    } else {
-      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      markerPos = gcj;
+    } else if (coordChanged) {
+      lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const step = markerSmootherRef.current.pushTarget(gcj, now, {
-        reducedMotion: prefersReducedMotion(),
+        reducedMotion: reduced,
         visible: canAnimate,
       });
       markerRef.current.setPosition([step.position.lng, step.position.lat]);
-      if (step.animating) {
-        if (markerRafRef.current === null) {
-          const tick = (frameNow: number) => {
-            markerRafRef.current = null;
-            if (!markerRef.current || !visibleRef.current || (typeof document !== 'undefined' && document.hidden)) {
-              const snapped = markerSmootherRef.current.snapToTarget(frameNow);
-              if (snapped && markerRef.current) {
-                markerRef.current.setPosition([snapped.lng, snapped.lat]);
-              }
-              return;
-            }
-            const next = markerSmootherRef.current.sample(frameNow);
-            markerRef.current.setPosition([next.position.lng, next.position.lat]);
-            if (next.animating) {
-              markerRafRef.current = window.requestAnimationFrame(tick);
-            }
-          };
-          markerRafRef.current = window.requestAnimationFrame(tick);
-        }
-      } else if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      markerPos = step.position;
+      markerAnimating = step.animating;
+    } else {
+      const step = markerSmootherRef.current.sample(now);
+      markerPos = step.position;
+      markerAnimating = step.animating;
     }
 
-    if (follow && !userDetachedRef.current) {
-      const prev = lastFollowedPosRef.current;
-      const deadbandM = Math.max(20, (accuracyM || 0) * 0.8);
-      if (!prev || haversineM(prev.lat, prev.lng, latitude, longitude) >= deadbandM) {
-        lastFollowedPosRef.current = { lat: latitude, lng: longitude };
-        map.setCenter(lnglat, false);
-      }
+    const camStep = cameraFollowerRef.current.evaluate({
+      markerPos,
+      currentMapCenter: readAmapCenter(map),
+      follow,
+      isMoving,
+      accuracyM,
+      nowMs: now,
+      reducedMotion: reduced,
+      visible: canAnimate,
+    });
+    if (camStep.shouldApply && camStep.center) {
+      map.setCenter([camStep.center.lng, camStep.center.lat], true);
     }
-  }, [hasPosition, latitude, longitude, follow, accuracyM, sdkReady, hasInitialPos]);
+
+    if (markerAnimating || camStep.animating) {
+      ensureFrameLoopRef.current();
+    } else {
+      stopFrameLoop();
+    }
+  }, [hasPosition, latitude, longitude, follow, isMoving, accuracyM, sdkReady, hasInitialPos]);
 
   // Explicit one-tap recenter
   useEffect(() => {
@@ -518,10 +725,8 @@ export function AMapView({
     const map = mapRef.current;
     const curPos = posRef.current;
     if (!map || !curPos.hasPosition) return;
-    userDetachedRef.current = false;
     const gcj = wgs84ToGcj02(curPos.latitude, curPos.longitude);
-    lastFollowedPosRef.current = { lat: curPos.latitude, lng: curPos.longitude };
-    map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, [gcj.lng, gcj.lat], false);
+    triggerProgrammaticZoomAndCenter(gcj, performance.now());
   }, [recenterKey]);
 
   return (

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { haversineM, wgs84ToBd09 } from '../../domain/coordUtil';
+import { type LatLng, wgs84ToBd09 } from '../../domain/coordUtil';
 import { type SlmColors, prefersReducedMotion } from '../theme/tokens';
 import { MapBackdrop } from './MapBackdrop';
 import { BrowseCarMarkerSmoother } from './browseCarMarkerSmoother';
+import { BrowseMapCameraFollower } from './browseMapCameraFollower';
 
 // Unified camera height for both home corner mini-map and expanded full map:
 // stays in BMapGL's clean main-road LOD tier (no cluttered dorm/POI labels),
@@ -33,6 +34,7 @@ interface BMapGLMap {
   centerAndZoom(pt: BMapGLPoint, zoom: number): void;
   panTo(pt: BMapGLPoint, opts?: { noAnimation?: boolean }): void;
   setCenter(pt: BMapGLPoint): void;
+  getCenter?(): BMapGLPoint;
   setZoom(zoom: number, opts?: { noAnimation?: boolean }): void;
   setTilt(tilt: number): void;
   setHeading(heading: number): void;
@@ -187,12 +189,27 @@ function buildLocationDotDataUrl(accentColor: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+function readBmapCenter(map: BMapGLMap): LatLng | null {
+  try {
+    const c = map.getCenter?.();
+    if (c && Number.isFinite(c.lat) && Number.isFinite(c.lng)) {
+      return { lat: c.lat, lng: c.lng };
+    }
+  } catch {
+    // Ignore SDK getter errors
+  }
+  return null;
+}
+
+const BMAP_PROGRAMMATIC_YIELD_MS = 120;
+
 export interface BaiduMapViewProps {
   ak: string;
   latitude: number;
   longitude: number;
   hasPosition: boolean;
   follow: boolean;
+  isMoving?: boolean;
   accuracyM: number;
   expanded: boolean;
   interactive: boolean;
@@ -211,6 +228,7 @@ export function BaiduMapView({
   longitude,
   hasPosition,
   follow,
+  isMoving = false,
   accuracyM,
   expanded,
   interactive,
@@ -227,10 +245,12 @@ export function BaiduMapView({
   const bmapNsRef = useRef<BMapGLNamespace | null>(null);
   const markerRef = useRef<BMapGLMarker | null>(null);
   const markerSmootherRef = useRef(new BrowseCarMarkerSmoother());
-  const markerRafRef = useRef<number | null>(null);
+  const cameraFollowerRef = useRef(new BrowseMapCameraFollower());
+  const frameRafRef = useRef<number | null>(null);
+  const yieldTimerRef = useRef<number | null>(null);
+  const programmaticCallRef = useRef(false);
   const initializedPosRef = useRef(false);
-  const lastFollowedPosRef = useRef<{ lat: number; lng: number } | null>(null);
-  const userDetachedRef = useRef(false);
+  const lastMarkerInputRef = useRef<LatLng | null>(null);
   const revealCleanupRef = useRef<(() => void) | null>(null);
   const interactiveRef = useRef(interactive);
   interactiveRef.current = interactive;
@@ -240,8 +260,124 @@ export function BaiduMapView({
   accentRef.current = colors.accent;
   const posRef = useRef({ hasPosition, latitude, longitude });
   posRef.current = { hasPosition, latitude, longitude };
+  const followStateRef = useRef({ follow, isMoving, accuracyM });
+  followStateRef.current = { follow, isMoving, accuracyM };
   const onLoadFailedRef = useRef(onLoadFailed);
   onLoadFailedRef.current = onLoadFailed;
+
+  const stopFrameLoop = () => {
+    if (frameRafRef.current !== null) {
+      window.cancelAnimationFrame(frameRafRef.current);
+      frameRafRef.current = null;
+    }
+  };
+
+  const clearYieldTimer = () => {
+    if (yieldTimerRef.current !== null) {
+      window.clearTimeout(yieldTimerRef.current);
+      yieldTimerRef.current = null;
+    }
+  };
+
+  const ensureFrameLoopRef = useRef<() => void>(() => {});
+  const syncCameraStepRef = useRef<(nowMs: number) => void>(() => {});
+
+  ensureFrameLoopRef.current = () => {
+    if (frameRafRef.current !== null) return;
+    const tick = (frameNow: number) => {
+      frameRafRef.current = null;
+      const map = mapRef.current;
+      const marker = markerRef.current;
+      const ns = bmapNsRef.current;
+      const hidden = !visibleRef.current || (typeof document !== 'undefined' && document.hidden);
+      if (!map || !marker || !ns || hidden) {
+        const snapped = markerSmootherRef.current.snapToTarget(frameNow);
+        if (snapped && marker && ns) {
+          marker.setPosition(new ns.Point(snapped.lng, snapped.lat));
+        }
+        const snappedCam = cameraFollowerRef.current.snapToTarget(
+          snapped,
+          { follow: followStateRef.current.follow },
+          frameNow,
+        );
+        if (snappedCam && map && ns) {
+          map.setCenter(new ns.Point(snappedCam.lng, snappedCam.lat));
+        }
+        return;
+      }
+
+      const markerStep = markerSmootherRef.current.sample(frameNow);
+      marker.setPosition(new ns.Point(markerStep.position.lng, markerStep.position.lat));
+
+      const camStep = cameraFollowerRef.current.evaluate({
+        markerPos: markerStep.position,
+        currentMapCenter: readBmapCenter(map),
+        follow: followStateRef.current.follow,
+        isMoving: followStateRef.current.isMoving,
+        accuracyM: followStateRef.current.accuracyM,
+        nowMs: frameNow,
+        reducedMotion: prefersReducedMotion(),
+        visible: true,
+      });
+      if (camStep.shouldApply && camStep.center) {
+        map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat));
+      }
+
+      if (markerStep.animating || camStep.animating) {
+        frameRafRef.current = window.requestAnimationFrame(tick);
+      }
+    };
+    frameRafRef.current = window.requestAnimationFrame(tick);
+  };
+
+  syncCameraStepRef.current = (nowMs: number) => {
+    const map = mapRef.current;
+    const ns = bmapNsRef.current;
+    if (!map || !ns || !initializedPosRef.current || !posRef.current.hasPosition) return;
+    const markerStep = markerSmootherRef.current.sample(nowMs);
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const camStep = cameraFollowerRef.current.evaluate({
+      markerPos: markerStep.position,
+      currentMapCenter: readBmapCenter(map),
+      follow: followStateRef.current.follow,
+      isMoving: followStateRef.current.isMoving,
+      accuracyM: followStateRef.current.accuracyM,
+      nowMs,
+      reducedMotion: prefersReducedMotion(),
+      visible: canAnimate,
+    });
+    if (camStep.shouldApply && camStep.center) {
+      map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat));
+    }
+    if (markerStep.animating || camStep.animating) {
+      ensureFrameLoopRef.current();
+    } else {
+      stopFrameLoop();
+    }
+  };
+
+  const triggerProgrammaticCenterAndZoom = (target: LatLng, nowMs: number) => {
+    const map = mapRef.current;
+    const ns = bmapNsRef.current;
+    if (!map || !ns) return;
+    clearYieldTimer();
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const immediate = prefersReducedMotion() || !canAnimate;
+    const yieldMs = immediate ? 0 : BMAP_PROGRAMMATIC_YIELD_MS;
+    cameraFollowerRef.current.beginProgrammaticMove(target, nowMs, yieldMs);
+    programmaticCallRef.current = true;
+    try {
+      map.centerAndZoom(new ns.Point(target.lng, target.lat), MAP_DEFAULT_ZOOM);
+    } finally {
+      programmaticCallRef.current = false;
+    }
+    if (yieldMs > 0) {
+      yieldTimerRef.current = window.setTimeout(() => {
+        yieldTimerRef.current = null;
+        syncCameraStepRef.current(performance.now());
+      }, yieldMs + 16);
+    }
+  };
 
   const [sdkReady, setSdkReady] = useState(false);
   const [mapRevealed, setMapRevealed] = useState(false);
@@ -281,15 +417,69 @@ export function BaiduMapView({
     });
     mapRef.current = map;
     initializedPosRef.current = false;
-    userDetachedRef.current = false;
+    cameraFollowerRef.current.reset();
+    lastMarkerInputRef.current = null;
 
-    const handleUserCameraChange = () => {
-      if (interactiveRef.current) {
-        userDetachedRef.current = true;
+    const handleUserDragStart = () => {
+      if (!interactiveRef.current || programmaticCallRef.current) return;
+      clearYieldTimer();
+      cameraFollowerRef.current.onUserDragStart();
+    };
+    const handleUserZoomStart = () => {
+      if (!interactiveRef.current || programmaticCallRef.current) return;
+      cameraFollowerRef.current.onUserZoomStart(performance.now());
+    };
+    const handleUserZoomEnd = () => {
+      const now = performance.now();
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const markerPos = posRef.current.hasPosition
+        ? markerSmootherRef.current.sample(now).position
+        : null;
+      if (cameraFollowerRef.current.isZooming()) {
+        cameraFollowerRef.current.onUserZoomEnd(readBmapCenter(map), markerPos, now, {
+          follow: followStateRef.current.follow,
+          reducedMotion: prefersReducedMotion(),
+          visible: canAnimate,
+        });
+        syncCameraStepRef.current(now);
+      } else if (cameraFollowerRef.current.isInProgrammaticMove(now)) {
+        const released = cameraFollowerRef.current.onProgrammaticMoveEnd(
+          readBmapCenter(map),
+          markerPos,
+          now,
+          {
+            follow: followStateRef.current.follow,
+            reducedMotion: prefersReducedMotion(),
+            visible: canAnimate,
+          },
+        );
+        if (released || !cameraFollowerRef.current.isInProgrammaticMove(now)) {
+          clearYieldTimer();
+          syncCameraStepRef.current(now);
+        }
       }
     };
-    map.addEventListener('dragstart', handleUserCameraChange);
-    map.addEventListener('zoomstart', handleUserCameraChange);
+    const handleMoveEnd = () => {
+      const now = performance.now();
+      if (!cameraFollowerRef.current.isInProgrammaticMove(now)) return;
+      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      const markerPos = posRef.current.hasPosition
+        ? markerSmootherRef.current.sample(now).position
+        : null;
+      cameraFollowerRef.current.onProgrammaticMoveEnd(readBmapCenter(map), markerPos, now, {
+        follow: followStateRef.current.follow,
+        reducedMotion: prefersReducedMotion(),
+        visible: canAnimate,
+      });
+      if (!cameraFollowerRef.current.isInProgrammaticMove(now)) {
+        clearYieldTimer();
+        syncCameraStepRef.current(now);
+      }
+    };
+    map.addEventListener('dragstart', handleUserDragStart);
+    map.addEventListener('zoomstart', handleUserZoomStart);
+    map.addEventListener('zoomend', handleUserZoomEnd);
+    map.addEventListener('moveend', handleMoveEnd);
 
     // Seed neutrally at unified zoom (kept opacity 0 until first real position & tiles load)
     map.centerAndZoom(new BMapGL.Point(118.7969, 32.0603), MAP_DEFAULT_ZOOM);
@@ -306,16 +496,18 @@ export function BaiduMapView({
     }
 
     return () => {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      stopFrameLoop();
+      clearYieldTimer();
       markerSmootherRef.current.reset();
+      cameraFollowerRef.current.reset();
+      lastMarkerInputRef.current = null;
       revealCleanupRef.current?.();
       revealCleanupRef.current = null;
       try {
-        map.removeEventListener('dragstart', handleUserCameraChange);
-        map.removeEventListener('zoomstart', handleUserCameraChange);
+        map.removeEventListener('dragstart', handleUserDragStart);
+        map.removeEventListener('zoomstart', handleUserZoomStart);
+        map.removeEventListener('zoomend', handleUserZoomEnd);
+        map.removeEventListener('moveend', handleMoveEnd);
         map.destroy?.();
       } catch {
         // Ignore SDK teardown exceptions
@@ -373,15 +565,21 @@ export function BaiduMapView({
     const map = mapRef.current;
     const BMapGL = bmapNsRef.current;
     if (!map || !BMapGL || !initializedPosRef.current) return;
-    if (!expanded && userDetachedRef.current) {
-      userDetachedRef.current = false;
+    if (!expanded && cameraFollowerRef.current.needsCollapseRestore()) {
       const curPos = posRef.current;
+      const now = performance.now();
       if (curPos.hasPosition) {
         const bd = wgs84ToBd09(curPos.latitude, curPos.longitude);
-        lastFollowedPosRef.current = { lat: curPos.latitude, lng: curPos.longitude };
-        map.centerAndZoom(new BMapGL.Point(bd.lng, bd.lat), MAP_DEFAULT_ZOOM);
+        triggerProgrammaticCenterAndZoom(bd, now);
       } else {
-        map.setZoom(MAP_DEFAULT_ZOOM);
+        clearYieldTimer();
+        cameraFollowerRef.current.beginProgrammaticMove(null, now, 0);
+        programmaticCallRef.current = true;
+        try {
+          map.setZoom(MAP_DEFAULT_ZOOM);
+        } finally {
+          programmaticCallRef.current = false;
+        }
       }
     }
   }, [expanded, sdkReady]);
@@ -401,17 +599,23 @@ export function BaiduMapView({
     }
   }, [expanded, trafficEnabled, sdkReady]);
 
-  // Snap and stop display-only marker rAF when occluded by a subpage or backgrounded
+  // Snap and stop display-only marker + camera rAF when occluded by a subpage or backgrounded
   useEffect(() => {
     const snapAndStop = () => {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      stopFrameLoop();
       const BMapGL = bmapNsRef.current;
-      const snapped = markerSmootherRef.current.snapToTarget(performance.now());
+      const now = performance.now();
+      const snapped = markerSmootherRef.current.snapToTarget(now);
       if (snapped && markerRef.current && BMapGL) {
         markerRef.current.setPosition(new BMapGL.Point(snapped.lng, snapped.lat));
+      }
+      const snappedCam = cameraFollowerRef.current.snapToTarget(
+        snapped,
+        { follow: followStateRef.current.follow },
+        now,
+      );
+      if (snappedCam && mapRef.current && BMapGL) {
+        mapRef.current.setCenter(new BMapGL.Point(snappedCam.lng, snappedCam.lat));
       }
     };
 
@@ -430,17 +634,16 @@ export function BaiduMapView({
     };
   }, [visible]);
 
-  // Update blue location dot (display-only linear smoothing) & follow GPS with accuracy deadband
+  // Update blue location dot (CE-019) & lockstep display-only camera follow (CE-025)
   useEffect(() => {
     const map = mapRef.current;
     const BMapGL = bmapNsRef.current;
     if (!map || !BMapGL) return;
     if (!hasPosition) {
-      if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      stopFrameLoop();
       markerSmootherRef.current.reset();
+      cameraFollowerRef.current.onPositionLost();
+      lastMarkerInputRef.current = null;
       if (markerRef.current) {
         try {
           map.removeOverlay?.(markerRef.current);
@@ -455,9 +658,17 @@ export function BaiduMapView({
     const bd = wgs84ToBd09(latitude, longitude);
     const pt = new BMapGL.Point(bd.lng, bd.lat);
     const now = performance.now();
+    const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+    const reduced = prefersReducedMotion();
+
+    let markerPos: LatLng;
+    let markerAnimating = false;
+    const prevInput = lastMarkerInputRef.current;
+    const coordChanged = !prevInput || prevInput.lat !== latitude || prevInput.lng !== longitude;
 
     if (!markerRef.current) {
       markerSmootherRef.current.snap(bd, now);
+      lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const icon = new BMapGL.Icon(
         buildLocationDotDataUrl(accentRef.current),
         new BMapGL.Size(36, 36),
@@ -469,47 +680,25 @@ export function BaiduMapView({
       const marker = new BMapGL.Marker(pt, { icon, enableMassClear: false });
       map.addOverlay(marker);
       markerRef.current = marker;
-    } else {
-      const canAnimate = visibleRef.current && (typeof document === 'undefined' || !document.hidden);
+      markerPos = bd;
+    } else if (coordChanged) {
+      lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const step = markerSmootherRef.current.pushTarget(bd, now, {
-        reducedMotion: prefersReducedMotion(),
+        reducedMotion: reduced,
         visible: canAnimate,
       });
       markerRef.current.setPosition(new BMapGL.Point(step.position.lng, step.position.lat));
-      if (step.animating) {
-        if (markerRafRef.current === null) {
-          const tick = (frameNow: number) => {
-            markerRafRef.current = null;
-            const ns = bmapNsRef.current;
-            if (
-              !markerRef.current ||
-              !ns ||
-              !visibleRef.current ||
-              (typeof document !== 'undefined' && document.hidden)
-            ) {
-              const snapped = markerSmootherRef.current.snapToTarget(frameNow);
-              if (snapped && markerRef.current && ns) {
-                markerRef.current.setPosition(new ns.Point(snapped.lng, snapped.lat));
-              }
-              return;
-            }
-            const next = markerSmootherRef.current.sample(frameNow);
-            markerRef.current.setPosition(new ns.Point(next.position.lng, next.position.lat));
-            if (next.animating) {
-              markerRafRef.current = window.requestAnimationFrame(tick);
-            }
-          };
-          markerRafRef.current = window.requestAnimationFrame(tick);
-        }
-      } else if (markerRafRef.current !== null) {
-        window.cancelAnimationFrame(markerRafRef.current);
-        markerRafRef.current = null;
-      }
+      markerPos = step.position;
+      markerAnimating = step.animating;
+    } else {
+      const step = markerSmootherRef.current.sample(now);
+      markerPos = step.position;
+      markerAnimating = step.animating;
     }
 
     if (!initializedPosRef.current) {
       initializedPosRef.current = true;
-      lastFollowedPosRef.current = { lat: latitude, lng: longitude };
+      cameraFollowerRef.current.seed(bd);
 
       revealCleanupRef.current?.();
       let revealed = false;
@@ -531,19 +720,35 @@ export function BaiduMapView({
       revealCleanupRef.current = cleanup;
 
       map.addEventListener('tilesloaded', finishReveal);
-      map.centerAndZoom(pt, MAP_DEFAULT_ZOOM);
+      programmaticCallRef.current = true;
+      try {
+        map.centerAndZoom(pt, MAP_DEFAULT_ZOOM);
+      } finally {
+        programmaticCallRef.current = false;
+      }
       return;
     }
 
-    if (follow && !userDetachedRef.current) {
-      const prev = lastFollowedPosRef.current;
-      const deadbandM = Math.max(20, (accuracyM || 0) * 0.8);
-      if (!prev || haversineM(prev.lat, prev.lng, latitude, longitude) >= deadbandM) {
-        lastFollowedPosRef.current = { lat: latitude, lng: longitude };
-        map.panTo(pt);
-      }
+    const camStep = cameraFollowerRef.current.evaluate({
+      markerPos,
+      currentMapCenter: readBmapCenter(map),
+      follow,
+      isMoving,
+      accuracyM,
+      nowMs: now,
+      reducedMotion: reduced,
+      visible: canAnimate,
+    });
+    if (camStep.shouldApply && camStep.center) {
+      map.setCenter(new BMapGL.Point(camStep.center.lng, camStep.center.lat));
     }
-  }, [hasPosition, latitude, longitude, follow, accuracyM, sdkReady]);
+
+    if (markerAnimating || camStep.animating) {
+      ensureFrameLoopRef.current();
+    } else {
+      stopFrameLoop();
+    }
+  }, [hasPosition, latitude, longitude, follow, isMoving, accuracyM, sdkReady]);
 
   // Explicit one-tap recenter
   useEffect(() => {
@@ -552,11 +757,8 @@ export function BaiduMapView({
     const BMapGL = bmapNsRef.current;
     const curPos = posRef.current;
     if (!map || !BMapGL || !curPos.hasPosition) return;
-    userDetachedRef.current = false;
     const bd = wgs84ToBd09(curPos.latitude, curPos.longitude);
-    const pt = new BMapGL.Point(bd.lng, bd.lat);
-    lastFollowedPosRef.current = { lat: curPos.latitude, lng: curPos.longitude };
-    map.centerAndZoom(pt, MAP_DEFAULT_ZOOM);
+    triggerProgrammaticCenterAndZoom(bd, performance.now());
   }, [recenterKey]);
 
   return (

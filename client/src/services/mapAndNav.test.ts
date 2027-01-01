@@ -16,6 +16,11 @@ import {
   shouldTrafficLightTick,
 } from '../ui/components/TrafficLightCapsule';
 import { BrowseCarMarkerSmoother } from '../ui/components/browseCarMarkerSmoother';
+import {
+  BrowseMapCameraFollower,
+  CAMERA_FOLLOW_CONVERGE_DURATION_MS,
+  CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS,
+} from '../ui/components/browseMapCameraFollower';
 import { DARK_COLORS } from '../ui/theme/tokens';
 import {
   MAX_CRUISE_TRACK_POINTS,
@@ -587,5 +592,326 @@ describe('CE-019 BrowseCarMarkerSmoother display-only linear interpolation', () 
     const next4 = { lat: 31.26575, lng: 120.86 };
     expect(smoother.pushTarget(next4, 14_800, { reducedMotion: false, visible: true }).animating).toBe(true);
     expect(smoother.getDurationMs()).toBe(1_500);
+  });
+});
+
+describe('CE-025 BrowseMapCameraFollower display-only lockstep camera follow', () => {
+  it('follows BrowseCarMarkerSmoother frame-by-frame with zero deadband when driving or under good GNSS', () => {
+    const smoother = new BrowseCarMarkerSmoother();
+    const follower = new BrowseMapCameraFollower();
+    const p0 = { lat: 31.26, lng: 120.86 };
+    const p1 = { lat: 31.2601, lng: 120.86 }; // ~11.1 m north (< old 20 m deadband)
+
+    smoother.snap(p0, 1_000);
+    follower.seed(p0);
+
+    // First frame establishes follow at p0 (already seeded at p0 -> no redundant setCenter)
+    const init = follower.evaluate({
+      markerPos: p0,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(init).toEqual({ center: p0, shouldApply: false, animating: false });
+
+    // Driving step of 11.1 m (< 20 m old deadband): camera moves in exact lockstep with marker
+    const mStart = smoother.pushTarget(p1, 2_000, { reducedMotion: false, visible: true });
+    expect(mStart.animating).toBe(true);
+
+    const mMid = smoother.sample(2_500);
+    const cMid = follower.evaluate({
+      markerPos: mMid.position,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 2_500,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cMid.shouldApply).toBe(true);
+    expect(cMid.animating).toBe(false);
+    expect(cMid.center).toEqual(mMid.position);
+
+    // Settles cleanly at p1 and stops requesting updates when stationary
+    const mEnd = smoother.sample(3_000);
+    expect(mEnd.animating).toBe(false);
+    const cEnd = follower.evaluate({
+      markerPos: mEnd.position,
+      follow: true,
+      isMoving: false,
+      accuracyM: 12,
+      nowMs: 3_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cEnd).toEqual({ center: p1, shouldApply: true, animating: false });
+
+    // Duplicate sample at rest does not trigger redundant setCenter or rAF
+    const cRest = follower.evaluate({
+      markerPos: p1,
+      follow: true,
+      isMoving: false,
+      accuracyM: 12,
+      nowMs: 3_100,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cRest).toEqual({ center: p1, shouldApply: false, animating: false });
+  });
+
+  it('keeps stationary coarse-accuracy deadband and smoothly converges via 420ms cubic ease-out on exit', () => {
+    const follower = new BrowseMapCameraFollower();
+    const p0 = { lat: 31.26, lng: 120.86 };
+    const drift15m = { lat: 31.260135, lng: 120.86 }; // ~15 m north
+    follower.seed(p0);
+
+    // Stationary with 40 m accuracy -> deadband = max(20, 40*0.8) = 32 m -> 15 m drift held steady
+    const held = follower.evaluate({
+      markerPos: drift15m,
+      follow: true,
+      isMoving: false,
+      accuracyM: 40,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(held).toEqual({ center: null, shouldApply: false, animating: false });
+    expect(follower.getLastAppliedCenter()).toEqual(p0);
+
+    // Car starts moving -> exits deadband and starts 420 ms relative-offset convergence from p0
+    const exitStart = follower.evaluate({
+      markerPos: drift15m,
+      follow: true,
+      isMoving: true,
+      accuracyM: 40,
+      nowMs: 2_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(exitStart.animating).toBe(true);
+    expect(exitStart.center).toEqual(p0); // t=0 stays at p0 (zero jump)
+
+    // Mid-convergence while car continues moving north to movingPos -> relative offset decays by (1-t)^3
+    const movingPos = { lat: 31.260235, lng: 120.86 };
+    const halfT = 2_000 + CAMERA_FOLLOW_CONVERGE_DURATION_MS / 2;
+    const mid = follower.evaluate({
+      markerPos: movingPos,
+      follow: true,
+      isMoving: true,
+      accuracyM: 12,
+      nowMs: halfT,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(mid.animating).toBe(true);
+    expect(mid.shouldApply).toBe(true);
+    // Offset was (p0 - drift15m) = -0.000135; at t=0.5 remain = 0.125
+    expect(mid.center?.lat).toBeCloseTo(movingPos.lat + (p0.lat - drift15m.lat) * 0.125, 7);
+
+    // At t = 1 -> exact lock-on to moving car with zero lag and stops animating
+    const endPos = { lat: 31.260335, lng: 120.86 };
+    const done = follower.evaluate({
+      markerPos: endPos,
+      follow: true,
+      isMoving: true,
+      accuracyM: 12,
+      nowMs: 2_000 + CAMERA_FOLLOW_CONVERGE_DURATION_MS,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(done).toEqual({ center: endPos, shouldApply: true, animating: false });
+  });
+
+  it('converges follow false->true gaps in 0.5-200m and snaps teleports (>200m), reducedMotion, and hidden views', () => {
+    const follower = new BrowseMapCameraFollower();
+    const seed = { lat: 31.26, lng: 120.86 };
+    const nearFix = { lat: 31.2604, lng: 120.86 }; // ~44 m
+    follower.seed(seed);
+
+    // Cached seed phase (follow=false) leaves camera untouched
+    expect(
+      follower.evaluate({
+        markerPos: nearFix,
+        follow: false,
+        isMoving: false,
+        accuracyM: 50,
+        nowMs: 1_000,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+
+    // Live GOOD fix arrives (follow=true) -> starts 420 ms smooth convergence
+    const start = follower.evaluate({
+      markerPos: nearFix,
+      follow: true,
+      isMoving: false,
+      accuracyM: 8,
+      nowMs: 2_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(start.animating).toBe(true);
+
+    // Subpage covers map (visible=false) -> snaps immediately and stops animating
+    const hiddenSnap = follower.evaluate({
+      markerPos: nearFix,
+      follow: true,
+      isMoving: false,
+      accuracyM: 8,
+      nowMs: 2_100,
+      reducedMotion: false,
+      visible: false,
+    });
+    expect(hiddenSnap).toEqual({ center: nearFix, shouldApply: true, animating: false });
+
+    // Teleport >200 m on follow false->true snaps immediately without panning across city
+    const farFix = { lat: 31.265, lng: 120.86 }; // ~510 m away
+    follower.onPositionLost();
+    const teleport = follower.evaluate({
+      markerPos: farFix,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 3_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(teleport).toEqual({ center: farFix, shouldApply: true, animating: false });
+
+    // reducedMotion always snaps without animating
+    follower.onPositionLost();
+    const reduced = follower.evaluate({
+      markerPos: { lat: 31.2652, lng: 120.86 },
+      follow: true,
+      isMoving: false,
+      accuracyM: 8,
+      nowMs: 4_000,
+      reducedMotion: true,
+      visible: true,
+    });
+    expect(reduced.animating).toBe(false);
+    expect(reduced.shouldApply).toBe(true);
+  });
+
+  it('yields cleanly to user drag, pinch zoom (preserving zoom & detached state), and programmatic recenter', () => {
+    const follower = new BrowseMapCameraFollower();
+    const car = { lat: 31.26, lng: 120.86 };
+    const offCenterAfterPinch = { lat: 31.2603, lng: 120.8602 }; // ~38 m off-center
+    follower.seed(car);
+
+    // 1. User pinch zoom pauses follow without detaching, marks custom zoom for collapse restore
+    expect(follower.onUserZoomStart(1_000)).toBe(true);
+    expect(follower.isZooming()).toBe(true);
+    expect(follower.isUserDetached()).toBe(false);
+    expect(follower.needsCollapseRestore()).toBe(true);
+    expect(
+      follower.evaluate({
+        markerPos: car,
+        follow: true,
+        isMoving: true,
+        accuracyM: 8,
+        nowMs: 1_050,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+
+    // Zoom ends off-center -> resumes follow with 420 ms convergence from pinched center
+    expect(
+      follower.onUserZoomEnd(offCenterAfterPinch, car, 1_200, {
+        follow: true,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toBe(true);
+    expect(follower.isZooming()).toBe(false);
+    expect(follower.isConverging()).toBe(true);
+    const afterZoomMid = follower.evaluate({
+      markerPos: car,
+      currentMapCenter: offCenterAfterPinch,
+      follow: true,
+      isMoving: false,
+      accuracyM: 8,
+      nowMs: 1_200 + CAMERA_FOLLOW_CONVERGE_DURATION_MS / 2,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(afterZoomMid.animating).toBe(true);
+    expect(afterZoomMid.shouldApply).toBe(true);
+
+    // 2. User drag detaches follow permanently; subsequent pinch zoom keeps user detached
+    follower.onUserDragStart();
+    expect(follower.isUserDetached()).toBe(true);
+    expect(follower.isConverging()).toBe(false);
+    expect(follower.onUserZoomStart(2_000)).toBe(true);
+    expect(
+      follower.onUserZoomEnd(offCenterAfterPinch, car, 2_200, {
+        follow: true,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toBe(false);
+    expect(follower.isUserDetached()).toBe(true);
+    expect(
+      follower.evaluate({
+        markerPos: car,
+        follow: true,
+        isMoving: true,
+        accuracyM: 8,
+        nowMs: 2_300,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+    // snapToTarget while detached must never hijack the camera
+    expect(follower.snapToTarget(car, { follow: true }, 2_400)).toBeNull();
+
+    // 3. Programmatic recenter clears detach/custom zoom, ignores SDK zoomstart, and yields until moveend
+    follower.beginProgrammaticMove(car, 3_000, CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS);
+    expect(follower.isUserDetached()).toBe(false);
+    expect(follower.needsCollapseRestore()).toBe(false);
+    expect(follower.onUserZoomStart(3_020)).toBe(false); // SDK zoomstart ignored
+    expect(
+      follower.evaluate({
+        markerPos: car,
+        follow: true,
+        isMoving: true,
+        accuracyM: 8,
+        nowMs: 3_100,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+
+    // Immediate (<50ms) moveend is ignored; real moveend (>=50ms) releases yield and converges car drift
+    expect(
+      follower.onProgrammaticMoveEnd(car, car, 3_030, {
+        follow: true,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toBe(false);
+    expect(follower.isInProgrammaticMove(3_040)).toBe(true);
+
+    const movedCar = { lat: 31.26008, lng: 120.86 }; // car moved ~9 m during recenter animation
+    expect(
+      follower.onProgrammaticMoveEnd(car, movedCar, 3_320, {
+        follow: true,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toBe(true);
+    expect(follower.isInProgrammaticMove(3_320)).toBe(false);
+    expect(follower.isConverging()).toBe(true);
+
+    // 4. User drag mid-recenter immediately wins and cancels programmatic yield
+    follower.beginProgrammaticMove(movedCar, 4_000, CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS);
+    follower.onUserDragStart();
+    expect(follower.isInProgrammaticMove(4_050)).toBe(false);
+    expect(follower.isUserDetached()).toBe(true);
   });
 });

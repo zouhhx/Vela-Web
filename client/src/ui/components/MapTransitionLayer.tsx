@@ -15,6 +15,7 @@ import {
 } from '../theme/tokens';
 import { AMapView } from './AMapView';
 import { BaiduMapView } from './BaiduMapView';
+import { CAMERA_FOLLOW_MOVING_SPEED_MPS } from './browseMapCameraFollower';
 import { MiniLimitSign } from './LimitSign';
 import { MapBackdrop } from './MapBackdrop';
 import { SettingsButton, SlmDialog } from './SlmControls';
@@ -196,6 +197,10 @@ export function MapTransitionLayer({
   };
 
   const hasPosition = cruiseState.hasPosition && gpsHasPosition(gpsSample);
+  const isMoving =
+    gpsSample.hasSpeed &&
+    Number.isFinite(gpsSample.speedMps) &&
+    gpsSample.speedMps >= CAMERA_FOLLOW_MOVING_SPEED_MPS;
 
   const navPlatform = useMemo(() => detectNavPlatform(), []);
   const navOptions = useMemo(
@@ -304,6 +309,7 @@ export function MapTransitionLayer({
               longitude={gpsSample.longitude}
               hasPosition={hasPosition}
               follow={cruiseState.showCruiseData}
+              isMoving={isMoving}
               accuracyM={gpsSample.accuracyM}
               expanded={mapExpanded}
               interactive={mapSettled}
@@ -322,6 +328,7 @@ export function MapTransitionLayer({
               longitude={gpsSample.longitude}
               hasPosition={hasPosition}
               follow={cruiseState.showCruiseData}
+              isMoving={isMoving}
               accuracyM={gpsSample.accuracyM}
               expanded={mapExpanded}
               interactive={mapSettled}
