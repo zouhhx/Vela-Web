@@ -11,6 +11,8 @@ import {
 // Unified clean camera height for AMap JS API 2.0 across home mini-map, expanded map, and recenter.
 // AMap zoom 16.2 matches the clean main-road / campus LOD tier (~Baidu 17.2) without dense clutter.
 export const AMAP_DEFAULT_ZOOM = 16.2;
+// Explicit AMap 2.0 setZoomAndCenter animation duration kept strictly within CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS (460 ms).
+const AMAP_PROGRAMMATIC_DURATION_MS = 400;
 
 interface AMapTrafficLayer {
   show(): void;
@@ -23,7 +25,12 @@ interface AMapMarker {
 }
 
 interface AMapMap {
-  setZoomAndCenter(zoom: number, center: [number, number], immediately?: boolean): void;
+  setZoomAndCenter(
+    zoom: number,
+    center: [number, number],
+    immediately?: boolean,
+    duration?: number,
+  ): void;
   setCenter(center: [number, number], immediately?: boolean): void;
   getCenter?(): { lng: number; lat: number; getLng?: () => number; getLat?: () => number };
   setZoom(zoom: number, immediately?: boolean): void;
@@ -309,6 +316,13 @@ export function AMapView({
     }
   };
 
+  const resolveDisplayTarget = (nowMs: number, lat: number, lng: number): LatLng => {
+    if (markerRef.current && markerSmootherRef.current.hasPosition()) {
+      return markerSmootherRef.current.sample(nowMs).position;
+    }
+    return wgs84ToGcj02(lat, lng);
+  };
+
   const triggerProgrammaticZoomAndCenter = (target: LatLng, nowMs: number) => {
     const map = mapRef.current;
     if (!map) return;
@@ -319,7 +333,16 @@ export function AMapView({
     cameraFollowerRef.current.beginProgrammaticMove(target, nowMs, yieldMs);
     programmaticCallRef.current = true;
     try {
-      map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, [target.lng, target.lat], immediate);
+      if (immediate) {
+        map.setZoomAndCenter(AMAP_DEFAULT_ZOOM, [target.lng, target.lat], true);
+      } else {
+        map.setZoomAndCenter(
+          AMAP_DEFAULT_ZOOM,
+          [target.lng, target.lat],
+          false,
+          AMAP_PROGRAMMATIC_DURATION_MS,
+        );
+      }
     } finally {
       programmaticCallRef.current = false;
     }
@@ -570,8 +593,8 @@ export function AMapView({
       const curPos = posRef.current;
       const now = performance.now();
       if (curPos.hasPosition) {
-        const gcj = wgs84ToGcj02(curPos.latitude, curPos.longitude);
-        triggerProgrammaticZoomAndCenter(gcj, now);
+        const target = resolveDisplayTarget(now, curPos.latitude, curPos.longitude);
+        triggerProgrammaticZoomAndCenter(target, now);
       } else {
         clearYieldTimer();
         cameraFollowerRef.current.beginProgrammaticMove(null, now, 0);
@@ -668,6 +691,7 @@ export function AMapView({
 
     let markerPos: LatLng;
     let markerAnimating = false;
+    let markerHardJumped = false;
     const prevInput = lastMarkerInputRef.current;
     const coordChanged = !prevInput || prevInput.lat !== latitude || prevInput.lng !== longitude;
 
@@ -683,6 +707,7 @@ export function AMapView({
       map.add(marker);
       markerRef.current = marker;
       markerPos = gcj;
+      markerHardJumped = true;
     } else if (coordChanged) {
       lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const step = markerSmootherRef.current.pushTarget(gcj, now, {
@@ -692,6 +717,7 @@ export function AMapView({
       markerRef.current.setPosition([step.position.lng, step.position.lat]);
       markerPos = step.position;
       markerAnimating = step.animating;
+      markerHardJumped = markerSmootherRef.current.didLastPushHardJump();
     } else {
       const step = markerSmootherRef.current.sample(now);
       markerPos = step.position;
@@ -701,6 +727,7 @@ export function AMapView({
     const camStep = cameraFollowerRef.current.evaluate({
       markerPos,
       currentMapCenter: readAmapCenter(map),
+      markerHardJumped,
       follow,
       isMoving,
       accuracyM,
@@ -725,8 +752,9 @@ export function AMapView({
     const map = mapRef.current;
     const curPos = posRef.current;
     if (!map || !curPos.hasPosition) return;
-    const gcj = wgs84ToGcj02(curPos.latitude, curPos.longitude);
-    triggerProgrammaticZoomAndCenter(gcj, performance.now());
+    const now = performance.now();
+    const target = resolveDisplayTarget(now, curPos.latitude, curPos.longitude);
+    triggerProgrammaticZoomAndCenter(target, now);
   }, [recenterKey]);
 
   return (

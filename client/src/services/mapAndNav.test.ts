@@ -20,6 +20,7 @@ import {
   BrowseMapCameraFollower,
   CAMERA_FOLLOW_CONVERGE_DURATION_MS,
   CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS,
+  CAMERA_FOLLOW_ZOOM_TIMEOUT_MS,
 } from '../ui/components/browseMapCameraFollower';
 import { DARK_COLORS } from '../ui/theme/tokens';
 import {
@@ -913,5 +914,259 @@ describe('CE-025 BrowseMapCameraFollower display-only lockstep camera follow', (
     follower.onUserDragStart();
     expect(follower.isInProgrammaticMove(4_050)).toBe(false);
     expect(follower.isUserDetached()).toBe(true);
+  });
+
+  it('hard-snaps camera on the same frame after onPositionLost() recovery within 0.5-200m (no 420ms sweep)', () => {
+    const smoother = new BrowseCarMarkerSmoother();
+    const follower = new BrowseMapCameraFollower();
+    const beforeBg = { lat: 31.26, lng: 120.86 };
+    const afterBg60m = { lat: 31.26054, lng: 120.86 }; // ~60 m north
+
+    smoother.snap(beforeBg, 1_000);
+    follower.seed(beforeBg);
+    follower.evaluate({
+      markerPos: beforeBg,
+      currentMapCenter: beforeBg,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+
+    // Background -> foreground clears fix (GeolocationService.onVisibilityChange)
+    smoother.reset();
+    follower.onPositionLost();
+    expect(follower.getLastAppliedCenter()).toBeNull();
+
+    // First fix after resume rebuilds marker (hard jump) 60 m away while map still renders beforeBg
+    smoother.snap(afterBg60m, 12_000);
+    expect(smoother.didLastPushHardJump()).toBe(true);
+    const step = follower.evaluate({
+      markerPos: afterBg60m,
+      currentMapCenter: beforeBg,
+      markerHardJumped: smoother.didLastPushHardJump(),
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 12_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(step).toEqual({ center: afterBg60m, shouldApply: true, animating: false });
+    expect(follower.isConverging()).toBe(false);
+  });
+
+  it('hard-snaps camera on >7.5s foreground outage (>5s smoother gap), preserves <=5s coarse-to-good convergence and <0.8m deadband', () => {
+    // Part A: >7.5 s foreground outage -> follow true -> false -> true & smoother gap > 5 s (< 200 m)
+    const smoother = new BrowseCarMarkerSmoother();
+    const follower = new BrowseMapCameraFollower();
+    const p0 = { lat: 31.26, lng: 120.86 };
+    const pAfterOutage60m = { lat: 31.26054, lng: 120.86 }; // ~60 m
+
+    smoother.snap(p0, 1_000);
+    follower.seed(p0);
+    follower.evaluate({
+      markerPos: p0,
+      currentMapCenter: p0,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+
+    // At 8.5 s (7.5 s outage), tickStatus drops cruiseData -> follow=false while hasPosition stays true
+    expect(
+      follower.evaluate({
+        markerPos: p0,
+        currentMapCenter: p0,
+        follow: false,
+        isMoving: false,
+        accuracyM: 8,
+        nowMs: 8_500,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+
+    // At 11 s (10 s gap > 5 s), fix resumes 60 m away -> smoother hard-jumps, camera snaps in lockstep (no 420 ms sweep)
+    const mResume = smoother.pushTarget(pAfterOutage60m, 11_000, {
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(mResume).toEqual({ position: pAfterOutage60m, animating: false });
+    expect(smoother.didLastPushHardJump()).toBe(true);
+
+    const cResume = follower.evaluate({
+      markerPos: mResume.position,
+      currentMapCenter: p0,
+      markerHardJumped: smoother.didLastPushHardJump(),
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 11_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cResume).toEqual({ center: pAfterOutage60m, shouldApply: true, animating: false });
+    expect(follower.isConverging()).toBe(false);
+
+    // Part B: <=5 s coarse-to-good (follow false -> true without marker hard jump) keeps 420 ms convergence
+    const smootherB = new BrowseCarMarkerSmoother();
+    const followerB = new BrowseMapCameraFollower();
+    const seed = { lat: 31.26, lng: 120.86 };
+    const good30m = { lat: 31.26027, lng: 120.86 }; // ~30 m
+    smootherB.snap(seed, 1_000);
+    followerB.seed(seed);
+    followerB.evaluate({
+      markerPos: seed,
+      currentMapCenter: seed,
+      follow: false,
+      isMoving: false,
+      accuracyM: 45,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+
+    // Live GOOD fix arrives 2 s later (<= 5 s) -> marker smoothly tweens (not a hard jump)
+    const mSmooth = smootherB.pushTarget(good30m, 3_000, { reducedMotion: false, visible: true });
+    expect(mSmooth.animating).toBe(true);
+    expect(smootherB.didLastPushHardJump()).toBe(false);
+
+    // Even if map center lagged 30 m behind markerPos when follow flips true, non-hard-jump converges over 420 ms
+    const cConverge = followerB.evaluate({
+      markerPos: good30m,
+      currentMapCenter: seed,
+      markerHardJumped: smootherB.didLastPushHardJump(),
+      follow: true,
+      isMoving: false,
+      accuracyM: 8,
+      nowMs: 3_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cConverge.animating).toBe(true);
+    expect(followerB.isConverging()).toBe(true);
+
+    // Part C: Stationary coarse accuracy + <0.8 m micro-jitter is NOT a hard jump and keeps deadband frozen
+    const smootherC = new BrowseCarMarkerSmoother();
+    const followerC = new BrowseMapCameraFollower();
+    const indoor0 = { lat: 31.26, lng: 120.86 };
+    const indoorJitter = { lat: 31.260003, lng: 120.86 }; // ~0.33 m (< 0.8 m)
+    smootherC.snap(indoor0, 1_000);
+    followerC.seed(indoor0);
+    followerC.evaluate({
+      markerPos: indoor0,
+      currentMapCenter: indoor0,
+      follow: true,
+      isMoving: false,
+      accuracyM: 40,
+      nowMs: 1_000,
+      reducedMotion: false,
+      visible: true,
+    });
+
+    const mJitter = smootherC.pushTarget(indoorJitter, 2_000, {
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(mJitter).toEqual({ position: indoorJitter, animating: false });
+    expect(smootherC.didLastPushHardJump()).toBe(false);
+
+    const cJitter = followerC.evaluate({
+      markerPos: mJitter.position,
+      currentMapCenter: indoor0,
+      markerHardJumped: smootherC.didLastPushHardJump(),
+      follow: true,
+      isMoving: false,
+      accuracyM: 40,
+      nowMs: 2_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(cJitter).toEqual({ center: null, shouldApply: false, animating: false });
+    expect(followerC.getLastAppliedCenter()).toEqual(indoor0);
+  });
+
+  it('clears zooming on snapToTarget, onPositionLost, and timeout fallback while preserving needsCollapseRestore', () => {
+    const p0 = { lat: 31.26, lng: 120.86 };
+    const p1 = { lat: 31.26015, lng: 120.86 }; // ~16.7 m
+
+    // 1. Hide/background snapToTarget clears zooming, snaps camera, preserves needsCollapseRestore
+    const f1 = new BrowseMapCameraFollower();
+    f1.seed(p0);
+    expect(f1.onUserZoomStart(1_000)).toBe(true);
+    expect(f1.isZooming()).toBe(true);
+    expect(f1.needsCollapseRestore()).toBe(true);
+    expect(f1.snapToTarget(p1, { follow: true }, 1_200)).toEqual(p1);
+    expect(f1.isZooming()).toBe(false);
+    expect(f1.needsCollapseRestore()).toBe(true);
+    const f1Next = f1.evaluate({
+      markerPos: { lat: 31.2602, lng: 120.86 },
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 1_500,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(f1Next.shouldApply).toBe(true);
+
+    // 2. onPositionLost clears zooming while preserving needsCollapseRestore
+    const f2 = new BrowseMapCameraFollower();
+    f2.seed(p0);
+    expect(f2.onUserZoomStart(1_000)).toBe(true);
+    expect(f2.isZooming()).toBe(true);
+    f2.onPositionLost();
+    expect(f2.isZooming()).toBe(false);
+    expect(f2.needsCollapseRestore()).toBe(true);
+    const f2Recover = f2.evaluate({
+      markerPos: p1,
+      currentMapCenter: p0,
+      markerHardJumped: true,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 2_000,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(f2Recover).toEqual({ center: p1, shouldApply: true, animating: false });
+
+    // 3. Dropped zoomend auto-expires after CAMERA_FOLLOW_ZOOM_TIMEOUT_MS and resumes follow
+    const f3 = new BrowseMapCameraFollower();
+    f3.seed(p0);
+    expect(f3.onUserZoomStart(1_000)).toBe(true);
+    expect(f3.isZooming(1_000 + CAMERA_FOLLOW_ZOOM_TIMEOUT_MS - 1)).toBe(true);
+    expect(
+      f3.evaluate({
+        markerPos: p1,
+        currentMapCenter: p0,
+        follow: true,
+        isMoving: true,
+        accuracyM: 8,
+        nowMs: 1_000 + CAMERA_FOLLOW_ZOOM_TIMEOUT_MS - 1,
+        reducedMotion: false,
+        visible: true,
+      }),
+    ).toEqual({ center: null, shouldApply: false, animating: false });
+
+    const f3Expired = f3.evaluate({
+      markerPos: p1,
+      currentMapCenter: p0,
+      follow: true,
+      isMoving: true,
+      accuracyM: 8,
+      nowMs: 1_000 + CAMERA_FOLLOW_ZOOM_TIMEOUT_MS,
+      reducedMotion: false,
+      visible: true,
+    });
+    expect(f3.isZooming()).toBe(false);
+    expect(f3.needsCollapseRestore()).toBe(true);
+    expect(f3Expired.animating).toBe(true);
   });
 });

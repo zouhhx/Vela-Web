@@ -31,6 +31,7 @@ export class BrowseCarMarkerSmoother {
   private durationMs = MARKER_SMOOTH_DEFAULT_DURATION_MS;
   private animating = false;
   private lastTargetAtMs: number | null = null;
+  private lastPushHardJumped = false;
 
   reset(): void {
     this.current = null;
@@ -40,6 +41,7 @@ export class BrowseCarMarkerSmoother {
     this.durationMs = MARKER_SMOOTH_DEFAULT_DURATION_MS;
     this.animating = false;
     this.lastTargetAtMs = null;
+    this.lastPushHardJumped = false;
   }
 
   snap(target: LatLng, nowMs: number): LatLng {
@@ -50,6 +52,7 @@ export class BrowseCarMarkerSmoother {
     this.startMs = nowMs;
     this.animating = false;
     this.lastTargetAtMs = nowMs;
+    this.lastPushHardJumped = true;
     return pt;
   }
 
@@ -74,8 +77,15 @@ export class BrowseCarMarkerSmoother {
     const gapMs = this.lastTargetAtMs !== null ? nowMs - this.lastTargetAtMs : null;
     const distM = haversineM(base.lat, base.lng, target.lat, target.lng);
 
+    if (distM < MARKER_SMOOTH_MIN_DISTANCE_M) {
+      const snapped = this.snap(target, nowMs);
+      // Micro-jitter (<0.8 m) settles in place without flagging a hard jump, so
+      // stationary coarse-accuracy camera deadband is never pierced.
+      this.lastPushHardJumped = false;
+      return { position: snapped, animating: false };
+    }
+
     if (
-      distM < MARKER_SMOOTH_MIN_DISTANCE_M ||
       distM > MARKER_SMOOTH_MAX_DISTANCE_M ||
       (gapMs !== null && (gapMs <= 0 || gapMs > MARKER_SMOOTH_MAX_GAP_MS))
     ) {
@@ -92,6 +102,7 @@ export class BrowseCarMarkerSmoother {
     this.startMs = nowMs;
     this.animating = true;
     this.lastTargetAtMs = nowMs;
+    this.lastPushHardJumped = false;
     this.current = this.from;
 
     return { position: this.from, animating: true };
@@ -120,6 +131,19 @@ export class BrowseCarMarkerSmoother {
 
   isAnimating(): boolean {
     return this.animating;
+  }
+
+  hasPosition(): boolean {
+    return this.current !== null || this.to !== null;
+  }
+
+  /**
+   * True when the most recent `snap`/`pushTarget` performed a genuine hard jump
+   * (first fix, `reducedMotion`, `!visible`, teleport >200 m, or gap <=0 / >5 s),
+   * and false for micro-jitter (<0.8 m) or normal smooth interpolation.
+   */
+  didLastPushHardJump(): boolean {
+    return this.lastPushHardJumped;
   }
 
   getDurationMs(): number {

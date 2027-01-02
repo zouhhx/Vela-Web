@@ -8,6 +8,7 @@ export const CAMERA_FOLLOW_CONVERGE_DURATION_MS = 420;
 export const CAMERA_FOLLOW_CONVERGE_MIN_OFFSET_M = 0.5;
 export const CAMERA_FOLLOW_CONVERGE_MAX_OFFSET_M = 200.0;
 export const CAMERA_FOLLOW_PROGRAMMATIC_YIELD_MS = 460;
+export const CAMERA_FOLLOW_ZOOM_TIMEOUT_MS = 10_000;
 const PROGRAMMATIC_MOVEEND_MIN_ELAPSED_MS = 50;
 
 export interface CameraFollowStep {
@@ -19,6 +20,7 @@ export interface CameraFollowStep {
 export interface CameraFollowEvaluateParams {
   markerPos: LatLng;
   currentMapCenter?: LatLng | null;
+  markerHardJumped?: boolean;
   follow: boolean;
   isMoving: boolean;
   accuracyM: number;
@@ -57,8 +59,10 @@ export class BrowseMapCameraFollower {
   private userDetached = false;
   private userModifiedZoom = false;
   private zooming = false;
+  private zoomStartMs = 0;
   private wasFollowing = false;
   private inDeadband = false;
+  private pendingHardSnap = false;
   private programmaticStartMs = 0;
   private programmaticUntilMs = 0;
 
@@ -73,8 +77,10 @@ export class BrowseMapCameraFollower {
     this.userDetached = false;
     this.userModifiedZoom = false;
     this.zooming = false;
+    this.zoomStartMs = 0;
     this.wasFollowing = false;
     this.inDeadband = false;
+    this.pendingHardSnap = false;
     this.programmaticStartMs = 0;
     this.programmaticUntilMs = 0;
     this.clearConvergence();
@@ -86,6 +92,10 @@ export class BrowseMapCameraFollower {
   }
 
   onPositionLost(): void {
+    this.lastAppliedCenter = null;
+    this.pendingHardSnap = true;
+    this.zooming = false;
+    this.zoomStartMs = 0;
     this.wasFollowing = false;
     this.inDeadband = false;
     this.clearConvergence();
@@ -93,6 +103,9 @@ export class BrowseMapCameraFollower {
 
   onUserDragStart(): void {
     this.userDetached = true;
+    this.zooming = false;
+    this.zoomStartMs = 0;
+    this.pendingHardSnap = false;
     this.programmaticStartMs = 0;
     this.programmaticUntilMs = 0;
     this.wasFollowing = false;
@@ -110,6 +123,7 @@ export class BrowseMapCameraFollower {
       return false;
     }
     this.zooming = true;
+    this.zoomStartMs = nowMs;
     this.userModifiedZoom = true;
     this.wasFollowing = false;
     this.inDeadband = false;
@@ -131,6 +145,7 @@ export class BrowseMapCameraFollower {
       return false;
     }
     this.zooming = false;
+    this.zoomStartMs = 0;
     const baseCenter = currentMapCenter
       ? { lat: currentMapCenter.lat, lng: currentMapCenter.lng }
       : this.lastAppliedCenter;
@@ -158,6 +173,8 @@ export class BrowseMapCameraFollower {
     this.userDetached = false;
     this.userModifiedZoom = false;
     this.zooming = false;
+    this.zoomStartMs = 0;
+    this.pendingHardSnap = false;
     this.wasFollowing = false;
     this.inDeadband = false;
     this.clearConvergence();
@@ -208,6 +225,7 @@ export class BrowseMapCameraFollower {
     const {
       markerPos,
       currentMapCenter = null,
+      markerHardJumped = false,
       follow,
       isMoving,
       accuracyM,
@@ -215,6 +233,16 @@ export class BrowseMapCameraFollower {
       reducedMotion,
       visible,
     } = params;
+
+    // Bounded timeout guard in case the map SDK drops `zoomend` (e.g. zoom limit clamp or touchcancel).
+    if (
+      this.zooming &&
+      this.zoomStartMs > 0 &&
+      nowMs - this.zoomStartMs >= CAMERA_FOLLOW_ZOOM_TIMEOUT_MS
+    ) {
+      this.zooming = false;
+      this.zoomStartMs = 0;
+    }
 
     // Auto-release programmatic yield once bounded fallback window elapses.
     if (this.programmaticUntilMs > 0 && nowMs >= this.programmaticUntilMs) {
@@ -243,6 +271,14 @@ export class BrowseMapCameraFollower {
       return { center: null, shouldApply: false, animating: false };
     }
 
+    if (this.pendingHardSnap) {
+      this.pendingHardSnap = false;
+      this.wasFollowing = true;
+      this.inDeadband = false;
+      this.clearConvergence();
+      return this.commitCenter(markerPos, false);
+    }
+
     const hasKnownGoodAccuracy =
       Number.isFinite(accuracyM) && accuracyM > 0 && accuracyM <= CAMERA_FOLLOW_GOOD_ACCURACY_M;
     const useZeroDeadband = isMoving || hasKnownGoodAccuracy;
@@ -265,17 +301,28 @@ export class BrowseMapCameraFollower {
       }
       if (this.inDeadband) {
         this.inDeadband = false;
-        this.armConvergence(anchor, markerPos, nowMs, reducedMotion, visible);
+        if (!markerHardJumped) {
+          this.armConvergence(anchor, markerPos, nowMs, reducedMotion, visible);
+        }
       }
     } else if (this.inDeadband) {
       this.inDeadband = false;
-      this.armConvergence(
-        currentMapCenter ?? this.lastAppliedCenter,
-        markerPos,
-        nowMs,
-        reducedMotion,
-        visible,
-      );
+      if (!markerHardJumped) {
+        this.armConvergence(
+          currentMapCenter ?? this.lastAppliedCenter,
+          markerPos,
+          nowMs,
+          reducedMotion,
+          visible,
+        );
+      }
+    }
+
+    if (markerHardJumped) {
+      this.wasFollowing = true;
+      this.inDeadband = false;
+      this.clearConvergence();
+      return this.commitCenter(markerPos, false);
     }
 
     if (!this.wasFollowing) {
@@ -315,26 +362,30 @@ export class BrowseMapCameraFollower {
 
   /**
    * Immediately settles any active convergence onto `markerPos` when occluded/backgrounded.
-   * Returns `null` when camera should remain untouched (detached, zooming, not following,
-   * or mid-programmatic animation).
+   * Also resets any in-flight `zooming` state (preserving `userModifiedZoom` for collapse
+   * restore) so a missed `zoomend` on hide/background can never lock follow permanently.
+   * Returns `null` when camera should remain untouched (detached, not following, or
+   * mid-programmatic animation).
    */
   snapToTarget(
     markerPos: LatLng | null,
     options: { follow: boolean },
     nowMs: number,
   ): LatLng | null {
+    this.zooming = false;
+    this.zoomStartMs = 0;
     this.clearConvergence();
     if (
       !markerPos ||
       !options.follow ||
       this.userDetached ||
-      this.zooming ||
       this.isInProgrammaticMove(nowMs)
     ) {
       return null;
     }
     const next: LatLng = { lat: markerPos.lat, lng: markerPos.lng };
     this.lastAppliedCenter = next;
+    this.pendingHardSnap = false;
     this.inDeadband = false;
     this.wasFollowing = true;
     return next;
@@ -344,7 +395,15 @@ export class BrowseMapCameraFollower {
     return this.userDetached;
   }
 
-  isZooming(): boolean {
+  isZooming(nowMs?: number): boolean {
+    if (
+      nowMs !== undefined &&
+      this.zooming &&
+      this.zoomStartMs > 0 &&
+      nowMs - this.zoomStartMs >= CAMERA_FOLLOW_ZOOM_TIMEOUT_MS
+    ) {
+      return false;
+    }
     return this.zooming;
   }
 

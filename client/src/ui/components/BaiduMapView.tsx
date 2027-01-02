@@ -33,7 +33,7 @@ interface BMapGLMarker {
 interface BMapGLMap {
   centerAndZoom(pt: BMapGLPoint, zoom: number): void;
   panTo(pt: BMapGLPoint, opts?: { noAnimation?: boolean }): void;
-  setCenter(pt: BMapGLPoint): void;
+  setCenter(pt: BMapGLPoint, opts?: { noAnimation?: boolean }): void;
   getCenter?(): BMapGLPoint;
   setZoom(zoom: number, opts?: { noAnimation?: boolean }): void;
   setTilt(tilt: number): void;
@@ -301,7 +301,7 @@ export function BaiduMapView({
           frameNow,
         );
         if (snappedCam && map && ns) {
-          map.setCenter(new ns.Point(snappedCam.lng, snappedCam.lat));
+          map.setCenter(new ns.Point(snappedCam.lng, snappedCam.lat), { noAnimation: true });
         }
         return;
       }
@@ -320,7 +320,7 @@ export function BaiduMapView({
         visible: true,
       });
       if (camStep.shouldApply && camStep.center) {
-        map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat));
+        map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat), { noAnimation: true });
       }
 
       if (markerStep.animating || camStep.animating) {
@@ -347,13 +347,20 @@ export function BaiduMapView({
       visible: canAnimate,
     });
     if (camStep.shouldApply && camStep.center) {
-      map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat));
+      map.setCenter(new ns.Point(camStep.center.lng, camStep.center.lat), { noAnimation: true });
     }
     if (markerStep.animating || camStep.animating) {
       ensureFrameLoopRef.current();
     } else {
       stopFrameLoop();
     }
+  };
+
+  const resolveDisplayTarget = (nowMs: number, lat: number, lng: number): LatLng => {
+    if (markerRef.current && markerSmootherRef.current.hasPosition()) {
+      return markerSmootherRef.current.sample(nowMs).position;
+    }
+    return wgs84ToBd09(lat, lng);
   };
 
   const triggerProgrammaticCenterAndZoom = (target: LatLng, nowMs: number) => {
@@ -367,7 +374,13 @@ export function BaiduMapView({
     cameraFollowerRef.current.beginProgrammaticMove(target, nowMs, yieldMs);
     programmaticCallRef.current = true;
     try {
-      map.centerAndZoom(new ns.Point(target.lng, target.lat), MAP_DEFAULT_ZOOM);
+      const pt = new ns.Point(target.lng, target.lat);
+      if (immediate) {
+        map.setCenter(pt, { noAnimation: true });
+        map.setZoom(MAP_DEFAULT_ZOOM, { noAnimation: true });
+      } else {
+        map.centerAndZoom(pt, MAP_DEFAULT_ZOOM);
+      }
     } finally {
       programmaticCallRef.current = false;
     }
@@ -569,14 +582,16 @@ export function BaiduMapView({
       const curPos = posRef.current;
       const now = performance.now();
       if (curPos.hasPosition) {
-        const bd = wgs84ToBd09(curPos.latitude, curPos.longitude);
-        triggerProgrammaticCenterAndZoom(bd, now);
+        const target = resolveDisplayTarget(now, curPos.latitude, curPos.longitude);
+        triggerProgrammaticCenterAndZoom(target, now);
       } else {
         clearYieldTimer();
         cameraFollowerRef.current.beginProgrammaticMove(null, now, 0);
         programmaticCallRef.current = true;
         try {
-          map.setZoom(MAP_DEFAULT_ZOOM);
+          map.setZoom(MAP_DEFAULT_ZOOM, {
+            noAnimation: prefersReducedMotion() || !visibleRef.current,
+          });
         } finally {
           programmaticCallRef.current = false;
         }
@@ -615,7 +630,9 @@ export function BaiduMapView({
         now,
       );
       if (snappedCam && mapRef.current && BMapGL) {
-        mapRef.current.setCenter(new BMapGL.Point(snappedCam.lng, snappedCam.lat));
+        mapRef.current.setCenter(new BMapGL.Point(snappedCam.lng, snappedCam.lat), {
+          noAnimation: true,
+        });
       }
     };
 
@@ -663,6 +680,7 @@ export function BaiduMapView({
 
     let markerPos: LatLng;
     let markerAnimating = false;
+    let markerHardJumped = false;
     const prevInput = lastMarkerInputRef.current;
     const coordChanged = !prevInput || prevInput.lat !== latitude || prevInput.lng !== longitude;
 
@@ -681,6 +699,7 @@ export function BaiduMapView({
       map.addOverlay(marker);
       markerRef.current = marker;
       markerPos = bd;
+      markerHardJumped = true;
     } else if (coordChanged) {
       lastMarkerInputRef.current = { lat: latitude, lng: longitude };
       const step = markerSmootherRef.current.pushTarget(bd, now, {
@@ -690,6 +709,7 @@ export function BaiduMapView({
       markerRef.current.setPosition(new BMapGL.Point(step.position.lng, step.position.lat));
       markerPos = step.position;
       markerAnimating = step.animating;
+      markerHardJumped = markerSmootherRef.current.didLastPushHardJump();
     } else {
       const step = markerSmootherRef.current.sample(now);
       markerPos = step.position;
@@ -732,6 +752,7 @@ export function BaiduMapView({
     const camStep = cameraFollowerRef.current.evaluate({
       markerPos,
       currentMapCenter: readBmapCenter(map),
+      markerHardJumped,
       follow,
       isMoving,
       accuracyM,
@@ -740,7 +761,9 @@ export function BaiduMapView({
       visible: canAnimate,
     });
     if (camStep.shouldApply && camStep.center) {
-      map.setCenter(new BMapGL.Point(camStep.center.lng, camStep.center.lat));
+      map.setCenter(new BMapGL.Point(camStep.center.lng, camStep.center.lat), {
+        noAnimation: true,
+      });
     }
 
     if (markerAnimating || camStep.animating) {
@@ -757,8 +780,9 @@ export function BaiduMapView({
     const BMapGL = bmapNsRef.current;
     const curPos = posRef.current;
     if (!map || !BMapGL || !curPos.hasPosition) return;
-    const bd = wgs84ToBd09(curPos.latitude, curPos.longitude);
-    triggerProgrammaticCenterAndZoom(bd, performance.now());
+    const now = performance.now();
+    const target = resolveDisplayTarget(now, curPos.latitude, curPos.longitude);
+    triggerProgrammaticCenterAndZoom(target, now);
   }, [recenterKey]);
 
   return (
