@@ -1,6 +1,6 @@
 # IMPLEMENTATION_STATUS.md — Vela Web 里程碑计划与实施记录
 
-> 基线：**v0.3.2 / Vela 巡航/浏览态相机同帧锁中跟随基线（2027-01-01）**；对标 Android：**v3.1.1 主基线 + v3.2.11 巡航策略/车道/车标与相机平滑**。
+> 基线：**v0.3.3 / Vela CE-025 浏览态相机跟随红队补丁加固基线（2027-01-03）**；对标 Android：**v3.1.1 主基线 + v3.2.11 巡航策略/车道/车标与相机平滑**。
 > 纪律：**计划完成 ≠ 代码已写；单测通过 ≠ 真机可用；模拟验收 ≠ 实车道路验收。每完成一个批次须按「背景 / 实际改动 / 验证状态（严格区分证据等级）」追加记录。**
 
 ---
@@ -245,3 +245,18 @@
   - **【单测确认】**：`client/` **71/71** + `server/` **14/14**，合计 **85/85 全绿**；
   - **【公网部署与 CI 实跑确认】**：GitHub Actions Run #3（`2db95e6`）实跑全绿（`verify` 23s + `deploy` 26s），VPS 自动拉取并构建 `v0.3.2`（`velora-web-client@0.3.2` / `velora-web-server@0.3.2`），重启 `velora-web` 后 `/api/health` 返回 `{"ok":true,"configured":true}`；
   - **【未验证】**：`CE-025` 桌面浏览器联调、全部 iPhone Safari / 主屏幕 PWA 真机项及实车道路表现均严格维持【未验证】。
+
+### 3.16 CE-025 浏览态相机跟随红队补丁加固与 v0.3.3 发版（2027-01-03，`5ce847e`）
+
+- **背景**：针对跨端红队审查与源码/官方 SDK 文档独立复核确认的 4 项 `CE-025` 细节缺陷，在 `v0.3.2` 基线上做最小补丁加固（严守纯显示层与零业务回流红线）。
+- **实际改动**：
+  1. **平滑显示目标回中与收起恢复（`AMapView.tsx`、`BaiduMapView.tsx`）**：新增 `resolveDisplayTarget`，在 `markerRef.current && markerSmootherRef.current.hasPosition()` 时优先取 `markerSmootherRef.current.sample(now).position`，无已初始化平滑坐标时再回退 `wgs84ToGcj02` / `wgs84ToBd09`，消除补间中途回中先飞终点再回拉的反向收敛；
+  2. **后台回前台与前台 `> 7.5 s` 断流硬跳对齐（`browseCarMarkerSmoother.ts`、`browseMapCameraFollower.ts`、`AMapView.tsx`、`BaiduMapView.tsx`）**：`BrowseCarMarkerSmoother` 新增 `hasPosition()` 与 `didLastPushHardJump()`（首帧/`reducedMotion`/`!visible`/`>200m`/`gap<=0 || gap>5s` 标为硬跳，`<0.8m` 微抖严格标 `false` 不击穿静止粗定位死区）；`BrowseMapCameraFollower.onPositionLost()` 清理 `lastAppliedCenter` 并置 `pendingHardSnap = true`，`evaluate()` 支持 `markerHardJumped` 同帧 `commitCenter` 硬跳，同时完整保留 `<=5s` 粗定位转精定位 `420ms` 平滑收敛；
+  3. **`zooming` 清理与超时兜底（`browseMapCameraFollower.ts`）**：`snapToTarget`、`onPositionLost`、`onUserDragStart` 复位 `zooming`（保留 `userModifiedZoom` 供收起恢复默认缩放），新增 `CAMERA_FOLLOW_ZOOM_TIMEOUT_MS = 10_000` 防异常漏发 `zoomend` 永久锁死跟车；
+  4. **双引擎官方文档对齐无动画与时长（`AMapView.tsx`、`BaiduMapView.tsx`）**：AMap 2.0 `setZoomAndCenter` 非立即态显式传 `duration = 400 ms` 严格落在 `460 ms` 让权窗内；BMapGL 全部逐帧/归位 `setCenter` 补齐 `{ noAnimation: true }`，`immediate === true` 改用 `setCenter(..., { noAnimation: true })` + `setZoom(..., { noAnimation: true })`；
+  5. **版本、回归单测与台账同步**：版本号同步升至 `0.3.3`，`mapAndNav.test.ts` 新增 3 组回归单测，同步更新 `docs/` 与 `CROSS_END_REGISTRY.md` CE-025 Web 列。
+- **验证状态**：
+  - **【代码确认】**：`client/` 与 `server/` `typecheck` + `build` 零错误，全量零密钥/零真实域名或 IP/零个人路径核验通过；
+  - **【单测确认】**：`client/` **74/74** + `server/` **14/14**，合计 **88/88 全绿**；
+  - **【公网部署与健康检查确认】**：GitHub Actions Run #4（`5ce847e`）实跑全绿（`verify` 23s + `deploy` 24s），VPS 自动拉取并构建 `v0.3.3`（`velora-web-client@0.3.3` / `velora-web-server@0.3.3`），重启 `velora-web` 后 `/api/health` 返回 `{"ok":true,"configured":true}`（此项仅代表服务端部署与健康检查通过，不等同于浏览器/真机/实车验证）；
+  - **【未验证】**：本轮 `v0.3.3` 改动在桌面浏览器、Android/iPhone Safari 与主屏幕 PWA 真机及实车道路上的动态表现均严格维持【未验证】。

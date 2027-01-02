@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Vela Web 技术架构
 
-> 状态：**【v0.3.2 / Vela 巡航/浏览态相机同帧锁中跟随基线，与源码同步】**（2027-01-01）。
+> 状态：**【v0.3.3 / Vela CE-025 浏览态相机跟随红队补丁加固基线，与源码同步】**（2027-01-03）。
 > **注意**：本文已随 M1–M4 及 `9de1dbf` 加固源码与部署模板同步校对，冲突时仍以 `Velora-Web/` 源码为准。
 > 对标 Android 架构见 [`../../Velora-Baidu/project-docs/ARCHITECTURE.md`](../../Velora-Baidu/project-docs/ARCHITECTURE.md)；设计 Token 真源见 [`../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md`](../../Velora-Baidu/project-docs/DESIGN_SYSTEM.md)。
 
@@ -38,7 +38,7 @@ server/ (Node.js 20+ / TypeScript, 监听 127.0.0.1:3000)
 Velora-Web/
 ├── .github/workflows/deploy.yml # GitHub Actions 自动校验（typecheck/test/build）与受限 SSH 自动部署（仅 client/server 改动触发）
 ├── .gitignore                   # 独立忽略 node_modules / dist / .env / .env.* / coverage / *.tsbuildinfo / 日志与系统杂项
-├── docs/                        # 本长期知识库（已同步至 v0.3.2 基线）
+├── docs/                        # 本长期知识库（已同步至 v0.3.3 基线）
 ├── deploy/                      # Caddy + Node.js systemd 轻量部署模板（Caddyfile.example / velora-web.service.example / DEPLOY.md，不含 Docker Compose）
 ├── client/                      # 前端 PWA（Vite + React 19 + TypeScript + Vitest）
 │   ├── public/
